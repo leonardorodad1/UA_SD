@@ -4,3 +4,7 @@
 *.db-journal
 *.venv
 *venv
+#añadimos certificados y claves privadas
+certs/key.pem
+apikey.txt
+auditoria.log

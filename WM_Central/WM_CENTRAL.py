@@ -27,6 +27,13 @@ ZONA_HORARIA = ZoneInfo("Europe/Madrid")
 kafka_ok = False #true si el broker responde
 ultimaPeticion=0 #con esta variable controlo la ultima peticion
 
+#Ctes de la auditoria
+
+AUDIT_PATH = os.environ.get("WM_AUDIT_PATH", "auditoria.log") #fichero de auditoria
+MAX_AUDITORIA = 100  #ultimos eventos que guardamos en memoria para la API
+auditoria_panel = []
+candado_auditoria = threading.Lock() #varios hilos escriben a la vez en el mismo fichero
+
 def handle_client(conn, addr):
     
     print(f"[NUEVA CONEXION] {addr} connected.")
@@ -84,7 +91,6 @@ def handle_client(conn, addr):
                         conexion.commit()
                         ultimo_latido[idestacion]=time.time()
                         registrarMensaje(f"{idestacion} - registrada en {ubicacion}")
-                        #TODO VER SI RENTA MAS USARLO CON UN DICCIONARIO Y ASI NO USAR ? ? ?            
                         conn.send(f"STATUS#OK#Estacion registrada correctamente".encode(FORMAT))
                     
                     conexion.close()
@@ -111,9 +117,11 @@ def handle_client(conn, addr):
                 conexion.commit()
                 ultimo_latido[id_ws]=time.time()
                 registrarMensaje(f"{id_ws} - autenticada en {ubicacion}")
+                registrarAuditoria(addr[0], id_ws, "AUT_OK", f"Autenticada en {ubicacion}")
                 conn.send(f"STATUS#OK#Autenticada en {ubicacion}".encode(FORMAT))
             else:
                 conn.send("STATUS#ERROR#Estacion no registrada".encode(FORMAT))
+                registrarAuditoria(addr[0], id_ws, "AUT_KO", "Estacion no registrada")
             
             conexion.close()   
         #CONTROLO CASO DE AVERIA RECIBO AVERIA#IDESTACION#ESTADO
@@ -131,6 +139,7 @@ def handle_client(conn, addr):
                 fila=cursor.fetchone()
                 cursor.execute("UPDATE estaciones set estado='LEAK' where id_estacion=:idbuscado",{"idbuscado": id_ws})
                 registrarMensaje(f"{id_ws} - fuga detectada, estado LEAK")
+                registrarAuditoria(addr[0], id_ws, "FUGA", "El Engine no responde, estado LEAK")
                 
                 if fila is not None and fila[0]=="WATERING":
                     #avisamos al operador al que le estabamos regando
@@ -144,6 +153,8 @@ def handle_client(conn, addr):
                 cursor.execute("UPDATE estaciones set estado='AVAILABLE' where id_estacion=:idbuscado AND estado='LEAK'",{"idbuscado": id_ws})
                 if cursor.rowcount==1:
                     registrarMensaje(f"{id_ws} - fuga resuelta, estado AVAILABLE")
+                    registrarAuditoria(addr[0], id_ws, "CAMBIO_ESTADO", "Fuga resuelta, LEAK -> AVAILABLE")
+                    
             conexion.commit()
             cursor.close()
             conn.send(f"STATUS#OK#Estado de {id_ws} cambia a {estado_ws}".encode(FORMAT))
@@ -165,6 +176,7 @@ def handle_client(conn, addr):
         else:
             print("Error intentando leer el mensaje")
             conn.send("El mensaje pasado no es correcto, formato registro: 'REGISTRO#ID_ESTACION#UBICACION', formato autenticar: 'AUT#ID_ESTACION'".encode(FORMAT))
+            registrarAuditoria(addr[0], "-", "ERROR", f"Mensaje no valido: {msg}")
             
     print("ADIOS. TE ESPERO EN OTRA OCASION")
     conn.close()
@@ -176,6 +188,7 @@ def atender_client(conn, addr):
         handle_client(conn, addr)
     except (OSError, ValueError, sqlite3.Error) as e:
         print(f"[ERROR] Atendiendo a {addr}: {e}")
+        registrarAuditoria(addr[0], "-", "ERROR", f"Error atendiendo al cliente: {e}")        
     finally:
         conn.close()
   
@@ -314,6 +327,7 @@ def procesarPeticion(consumer, producer, msg):
         return
     if msg.offset() < ultimaPeticion:        
         registrarMensaje(f"{operador} - petición de riego en {ws} caducada, se descarta")
+        registrarAuditoria(peticion.get("ip", "-"), operador, "PETICION_RIEGO", f"{ws} -> DENEGADA, peticion caducada")        
         responderPeticion(producer, peticion, "DENEGADA", "peticion caducada")
         if producer.flush(10)==0:
             consumer.commit(message=msg, asynchronous=False)
@@ -325,6 +339,7 @@ def procesarPeticion(consumer, producer, msg):
  
     resultado,motivo=evaluarPeticion(peticion)
     registrarMensaje(f"{operador} - petición de riego en {ws} -> {resultado}, {motivo}")        
+    registrarAuditoria(peticion.get("ip", "-"), operador, "PETICION_RIEGO", f"{ws} durante {tiempo} s -> {resultado}, {motivo}")
     responderPeticion(producer,peticion, resultado,motivo)
     
     if resultado=="AUTORIZADA":
@@ -378,6 +393,7 @@ def procesarCaudal(consumer, producer,msg):
             conexion.commit()
             resumen=f"Fin por {dato['motivo']}. Duración {dato['duracion']} s. Volumen total {dato['volumen']} L"
             registrarMensaje(f"{ws} - {resumen}")
+            registrarAuditoria("-", ws, "FIN_RIEGO", f"Operador {operador}. {resumen}")
             responderPeticion(producer, peticion, "FINALIZADO", resumen)
     finally:
         conexion.close()
@@ -481,6 +497,7 @@ def escucharLatidos():
                 conexion.close()
                 del ultimo_latido[id_ws] #ya esta marcada, dejamos de vigilarla hasta que vuelva
                 registrarMensaje(f"{id_ws} - sin latido desde hace {TIEMPO_SIN_LATIDO} s, DISCONNECTED")
+                registrarAuditoria("-", id_ws, "CAMBIO_ESTADO", f"Sin latido en {TIEMPO_SIN_LATIDO} s -> DISCONNECTED")
         time.sleep(1)
 
 
@@ -531,14 +548,16 @@ def vigilarKafka():
             producer_web.list_topics(timeout=3)
             if not kafka_ok:
                 registrarMensaje("CENTRAL - conectada con Kafka")
+                registrarAuditoria("-", "CENTRAL", "RESTAURACION", "Conexion con Kafka establecida")
             kafka_ok=True
         except Exception:
             if kafka_ok:
                 registrarMensaje("CENTRAL - se ha perdido la conexion con Kafka")
+                registrarAuditoria("-", "CENTRAL", "ERROR", "Perdida la conexion con Kafka")
             kafka_ok=False
         time.sleep(5)
 
-def ejecutarOrdenCentral(accion, ws, tiempo):
+def ejecutarOrdenCentral(accion, ws, tiempo,ip):
     conexion=sqlite3.connect(DB_PATH)
     cursor=conexion.cursor()
     if ws=="ALL":
@@ -554,6 +573,7 @@ def ejecutarOrdenCentral(accion, ws, tiempo):
             peticion={"operador": "CENTRAL", "ws": id_ws, "tiempo": tiempo, "ts": time.time()}
             resultado,motivo=evaluarPeticion(peticion)
             registrarMensaje(f"CENTRAL - inicio de riego en {id_ws} -> {resultado}, {motivo}")
+            registrarAuditoria(ip, "CENTRAL", "ORDEN_RIEGO", f"{id_ws} durante {tiempo} s -> {resultado}, {motivo}")
             if resultado=="AUTORIZADA":
                 orden={"ws": id_ws, "orden": "START", "tiempo": tiempo, "operador": "CENTRAL",
                        "ts": time.time(), "ts_peticion": peticion["ts"]}
@@ -570,6 +590,7 @@ def ejecutarOrdenCentral(accion, ws, tiempo):
                 cursor.execute("UPDATE estaciones SET estado='OUT_OF_SERVICE' WHERE id_estacion=:idbuscado", {"idbuscado": id_ws})
                 conexion.commit()
                 registrarMensaje(f"CENTRAL - {id_ws} bloqueada, estado OUT_OF_SERVICE")
+                registrarAuditoria(ip, "CENTRAL", "BLOQUEO", f"{id_ws} -> OUT_OF_SERVICE")
                 if fila[0]=="WATERING":
                     orden={"ws": id_ws, "orden": "STOP", "ts": time.time()}
                     producer_web.produce(TOPIC_ORDENES, key=id_ws, value=json.dumps(orden))
@@ -582,8 +603,10 @@ def ejecutarOrdenCentral(accion, ws, tiempo):
             conexion.commit()
             if cursor.rowcount==1:
                 registrarMensaje(f"CENTRAL - {id_ws} activada, estado AVAILABLE")
+                registrarAuditoria(ip, "CENTRAL", "ACTIVACION", f"{id_ws} OUT_OF_SERVICE -> AVAILABLE")
             else:
                 registrarMensaje(f"CENTRAL - {id_ws} no estaba fuera de servicio, no se activa")
+                registrarAuditoria(ip, "CENTRAL", "NO ACTIVACION", f"{id_ws} no estaba OUT_OF_SERVICE, no se activa")
             conexion.close()
 
     if producer_web.flush(5)!=0:
@@ -597,7 +620,7 @@ def responderHTTP(conn, tipo, cuerpo):
     conn.sendall(cabecera.encode(FORMAT)+cuerpo)
 
 
-def atenderNavegador(conn):
+def atenderNavegador(conn,addr):
     try:
         peticion=conn.recv(2048).decode(FORMAT)
         primera_linea=peticion.split("\r\n")[0]
@@ -623,6 +646,9 @@ def atenderNavegador(conn):
             responderHTTP(conn, "text/css", css)
         elif ruta=="/estado":
             responderHTTP(conn, "application/json", generarEstadoJSON())
+        #devuelvo en JSON los ultimos 100 mensjaes
+        elif ruta=="/api/auditoria":
+            responderHTTP(conn, "application/json", json.dumps(auditoria_panel, ensure_ascii=False))
         elif ruta=="/orden":
             parametros=parse_qs(url.query) 
             accion=parametros.get("accion", [""])[0]
@@ -633,7 +659,7 @@ def atenderNavegador(conn):
             elif accion=="START" and not (tiempo.isdigit() and int(tiempo)>0):
                 responderHTTP(conn, "text/plain", "Tiempo de riego no valido")
             else:
-                texto=ejecutarOrdenCentral(accion, ws, int(tiempo) if tiempo.isdigit() else 0)
+                texto=ejecutarOrdenCentral(accion, ws, int(tiempo) if tiempo.isdigit() else 0, addr[0])
                 responderHTTP(conn, "text/plain", texto)
         else:
             responderHTTP(conn, "text/plain", "Ruta no encontrada")
@@ -650,8 +676,29 @@ def servidorWeb(puerto):
     print(f"[WEB] Panel disponible en el puerto {puerto}")
     while True:
         conn, addr=servidor_web.accept()
-        hilo=threading.Thread(target=atenderNavegador, args=(conn,), daemon=True)
+        #hacemos que entregue addr tambien al hilo
+        hilo=threading.Thread(target=atenderNavegador, args=(conn, addr), daemon=True)
         hilo.start()
+
+#funcion auditoria
+#creamos evento con fecha y hora, quien y desde donde, que hace, descripcion
+def registrarAuditoria(ip, quien, accion, descripcion):
+    evento={
+        "fecha": datetime.now(ZONA_HORARIA).strftime("%d/%m/%Y %H:%M:%S"),
+        "ip": ip,               #desde que IP
+        "quien": quien,         #Que modulo lo ha hecho (FO, CENTRAL, WS)
+        "accion": accion,       #Funcion que ha hecho (REGISTRO, AUTENTICACION, PETICION...)
+        "descripcion": descripcion,
+    }
+    linea=json.dumps(evento, ensure_ascii=False) #ensure_ascii=False para que salgan bien las tildes
+    with candado_auditoria:
+        fichero=open(AUDIT_PATH, "a", encoding=FORMAT) #open "a" para append
+        fichero.write(linea+"\n")
+        fichero.close()
+        auditoria_panel.append(evento)
+        if len(auditoria_panel) > MAX_AUDITORIA:
+            auditoria_panel.pop(0)
+    print(f"[AUDITORIA] {linea}") 
 
 ######################### MAIN ##########################
 
