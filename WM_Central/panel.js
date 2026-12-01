@@ -1,3 +1,6 @@
+var API = ""; //direccion de API_Central
+//vacio = el mismo servidor que sirve el panel
+//cuando generemos pondremo la url de la central
 var ESTADOS = [
   { clave: "AVAILABLE",      texto: "Available" },
   { clave: "WATERING",       texto: "Watering" },
@@ -35,7 +38,7 @@ function horaRiego(ts) {
 }
 
 function actualizar() {
-  fetch("/estado")
+  fetch(API + "/api/estado")
     .then(function (respuesta) { return respuesta.json(); })
     .then(function (datos) {
       ahora_central = datos.ahora;
@@ -464,7 +467,11 @@ function mandarOrden(orden, objetivos) {
       actualizar();
       return;
     }
-    fetch("/orden?accion=" + orden + "&ws=" + objetivos[n] + "&tiempo=" + tiempo)
+    fetch(API + "/api/ordenes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accion: orden, ws: objetivos[n], tiempo: tiempo })
+    })
       .then(function (respuesta) { return respuesta.text(); })
       .then(function (texto) {
         respuestas.push(texto);

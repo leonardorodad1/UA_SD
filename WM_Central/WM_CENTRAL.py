@@ -613,56 +613,64 @@ def ejecutarOrdenCentral(accion, ws, tiempo,ip):
         return "Kafka no disponible: la orden no ha llegado a las estaciones"
     return f"Orden {accion} ejecutada para {ws}"
 
-def responderHTTP(conn, tipo, cuerpo):
+def responderHTTP(conn, tipo, cuerpo, codigo="200 OK"):
     cuerpo=cuerpo.encode(FORMAT)
-    cabecera=f"HTTP/1.1 200 OK\r\nContent-Type: {tipo}; charset=utf-8\r\n"
+    cabecera=f"HTTP/1.1 {codigo}\r\nContent-Type: {tipo}; charset=utf-8\r\n"
+    #permito que el Front pueda llamar a esta API desde el navegador
+    cabecera+="Access-Control-Allow-Origin: *\r\n"
+    cabecera+="Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n"
+    cabecera+="Access-Control-Allow-Headers: Content-Type\r\n"
     cabecera+=f"Content-Length: {len(cuerpo)}\r\nConnection: close\r\n\r\n"
     conn.sendall(cabecera.encode(FORMAT)+cuerpo)
 
-
-def atenderNavegador(conn,addr):
+def atenderNavegador(conn, addr):
+    
     try:
-        peticion=conn.recv(2048).decode(FORMAT)
-        primera_linea=peticion.split("\r\n")[0]
-        partes=primera_linea.split(" ")
-        if len(partes) < 2:
+        peticion=leerPeticionHTTP(conn)
+        if peticion is None:
             return
-        url=urlparse(partes[1])
-        ruta=url.path
-        if ruta=="/":
-            fichero=open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "panel.html"), encoding=FORMAT)
-            html=fichero.read()
+        metodo, ruta, cabeceras, cuerpo = peticion
+        #en Railway addr es el proxy
+        #la IP real viene en la cabecera X-Forwarded-For
+        ip=cabeceras.get("x-real-ip", addr[0])
+        carpeta=os.path.dirname(os.path.abspath(__file__))
+
+        if metodo=="OPTIONS":
+            #el navegador pregunta antes de un POST/PUT/DELETE a otro dominio
+            responderHTTP(conn, "text/plain", "")
+        elif metodo=="GET" and ruta=="/":
+            fichero=open(os.path.join(carpeta, "panel.html"), encoding=FORMAT)
+            responderHTTP(conn, "text/html", fichero.read())
             fichero.close()
-            responderHTTP(conn, "text/html", html)
-        elif ruta=="/panel.js":
-            fichero=open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "panel.js"), encoding=FORMAT)
-            js=fichero.read()
+        elif metodo=="GET" and ruta=="/panel.js":
+            fichero=open(os.path.join(carpeta, "panel.js"), encoding=FORMAT)
+            responderHTTP(conn, "application/javascript", fichero.read())
             fichero.close()
-            responderHTTP(conn, "application/javascript", js)
-        elif ruta=="/panel.css":
-            fichero=open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "panel.css"), encoding=FORMAT)
-            css=fichero.read()
+        elif metodo=="GET" and ruta=="/panel.css":
+            fichero=open(os.path.join(carpeta, "panel.css"), encoding=FORMAT)
+            responderHTTP(conn, "text/css", fichero.read())
             fichero.close()
-            responderHTTP(conn, "text/css", css)
-        elif ruta=="/estado":
+        elif metodo=="GET" and ruta=="/api/estado":
             responderHTTP(conn, "application/json", generarEstadoJSON())
-        #devuelvo en JSON los ultimos 100 mensjaes
-        elif ruta=="/api/auditoria":
+        elif metodo=="GET" and ruta=="/api/auditoria":
             responderHTTP(conn, "application/json", json.dumps(auditoria_panel, ensure_ascii=False))
-        elif ruta=="/orden":
-            parametros=parse_qs(url.query) 
-            accion=parametros.get("accion", [""])[0]
-            ws=parametros.get("ws", [""])[0]
-            tiempo=parametros.get("tiempo", [""])[0]
+        elif metodo=="POST" and ruta=="/api/ordenes":
+            orden=json.loads(cuerpo) #{"accion": "BLOCK", "ws": "WS-01", "tiempo": 10}
+            accion=orden.get("accion", "")
+            ws=orden.get("ws", "")
+            tiempo=str(orden.get("tiempo", ""))
             if accion not in ("START", "BLOCK", "ACTIVATE") or ws=="":
-                responderHTTP(conn, "text/plain", "Orden no valida")
+                responderHTTP(conn, "text/plain", "Orden no valida", "400 Bad Request")
             elif accion=="START" and not (tiempo.isdigit() and int(tiempo)>0):
-                responderHTTP(conn, "text/plain", "Tiempo de riego no valido")
+                responderHTTP(conn, "text/plain", "Tiempo de riego no valido", "400 Bad Request")
             else:
-                texto=ejecutarOrdenCentral(accion, ws, int(tiempo) if tiempo.isdigit() else 0, addr[0])
+                texto=ejecutarOrdenCentral(accion, ws, int(tiempo) if tiempo.isdigit() else 0, ip)
                 responderHTTP(conn, "text/plain", texto)
         else:
-            responderHTTP(conn, "text/plain", "Ruta no encontrada")
+            responderHTTP(conn, "text/plain", "Ruta no encontrada", "404 Not Found")
+    except (ValueError, AttributeError):
+        #si el cuerpo no es JSON valido o no es un objeto
+        responderHTTP(conn, "text/plain", "Peticion mal formada", "400 Bad Request")
     except (OSError, sqlite3.Error) as e:
         print(f"[WEB] Error atendiendo al navegador: {e}")
     finally:
@@ -699,6 +707,34 @@ def registrarAuditoria(ip, quien, accion, descripcion):
         if len(auditoria_panel) > MAX_AUDITORIA:
             auditoria_panel.pop(0)
     print(f"[AUDITORIA] {linea}") 
+
+#
+def leerPeticionHTTP(conn):
+    datos=conn.recv(4096)
+    while b"\r\n\r\n" not in datos: #todavia no han llegado todas las cabeceras
+        trozo=conn.recv(4096)
+        if not trozo:
+            return None #el cliente ha cerrado sin terminar
+        datos+=trozo
+    cabecera, cuerpo = datos.split(b"\r\n\r\n", 1) #antes de linea vacia cabeceras, lo de despues el cuerpo
+    lineas=cabecera.decode(FORMAT).split("\r\n")
+    primera=lineas[0].split(" ")
+    if len(primera) < 2:
+        return None
+    metodo=primera[0]
+    ruta=primera[1].split("?")[0] #quitamos lo que venga detras de ?
+    cabeceras={}
+    for linea in lineas[1:]:
+        if ":" in linea:
+            nombre, valor = linea.split(":", 1)
+            cabeceras[nombre.strip().lower()] = valor.strip() #en minusculas porque cada navegador las escribe a su manera
+    longitud=int(cabeceras.get("content-length", "0"))
+    while len(cuerpo) < longitud: #seguimos leyendo por si son varios trozos
+        trozo=conn.recv(4096)
+        if not trozo:
+            break
+        cuerpo+=trozo
+    return metodo, ruta, cabeceras, cuerpo.decode(FORMAT)
 
 ######################### MAIN ##########################
 
