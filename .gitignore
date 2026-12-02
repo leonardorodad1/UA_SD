@@ -8,3 +8,5 @@
 certs/key.pem
 apikey.txt
 auditoria.log
+#node
+node_modules/

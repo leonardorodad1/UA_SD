@@ -647,26 +647,12 @@ def atenderNavegador(conn, addr):
         #en Railway addr es el proxy
         #la IP real viene en la cabecera X-Real-IP
         ip=cabeceras.get("x-real-ip", addr[0])
-        carpeta=os.path.dirname(os.path.abspath(__file__))
 
         if metodo=="OPTIONS":
             #el navegador pregunta antes de un POST/PUT/DELETE a otro dominio
             responderHTTP(conn, "text/plain", "")
-        elif metodo=="GET" and ruta=="/":
-            fichero=open(os.path.join(carpeta, "panel.html"), encoding=FORMAT)
-            responderHTTP(conn, "text/html", fichero.read())
-            fichero.close()
-        elif metodo=="GET" and ruta=="/panel.js":
-            fichero=open(os.path.join(carpeta, "panel.js"), encoding=FORMAT)
-            responderHTTP(conn, "application/javascript", fichero.read())
-            fichero.close()
-        elif metodo=="GET" and ruta=="/panel.css":
-            fichero=open(os.path.join(carpeta, "panel.css"), encoding=FORMAT)
-            responderHTTP(conn, "text/css", fichero.read())
-            fichero.close()
         elif metodo=="GET" and ruta=="/api/estado":
             responderHTTP(conn, "application/json", generarEstadoJSON())
-        
         #permitimos consultar el estado de los FO, las WS y los riegos en curos
         elif metodo=="GET" and ruta=="/api/estaciones":
             responderHTTP(conn, "application/json", json.dumps(leerEstaciones(), ensure_ascii=False))

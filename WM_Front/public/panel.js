@@ -1,6 +1,3 @@
-var API = ""; //direccion de API_Central
-//vacio = el mismo servidor que sirve el panel
-//cuando generemos pondremo la url de la central
 var ESTADOS = [
   { clave: "AVAILABLE",      texto: "Available" },
   { clave: "WATERING",       texto: "Watering" },

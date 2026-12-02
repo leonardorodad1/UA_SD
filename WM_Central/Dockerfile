@@ -1,9 +1,6 @@
 FROM python:3.12-slim
 
 COPY requirements.txt /app/requirements.txt
-COPY panel.html /app/panel.html
-COPY panel.css /app/panel.css
-COPY panel.js /app/panel.js
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
 WORKDIR /data
