@@ -34,6 +34,9 @@ MAX_AUDITORIA = 100  #ultimos eventos que guardamos en memoria para la API
 auditoria_panel = []
 candado_auditoria = threading.Lock() #varios hilos escriben a la vez en el mismo fichero
 
+#para consultar el estado de los FO desde API_CENTRAL
+operadores = {} #ultima actividad de cada FO
+
 def handle_client(conn, addr):
     
     print(f"[NUEVA CONEXION] {addr} connected.")
@@ -320,6 +323,10 @@ def procesarPeticion(consumer, producer, msg):
         print("Formato de peticion incorrecto, se descarta")
         consumer.commit(message=msg, asynchronous=False)
         return
+    #la peticion ya está validada, nos guardamos info de operador
+    #apuntamos la actividad del operador para la API
+    operadores[operador]={"id": operador, "ip": peticion.get("ip", "-"), "ws": ws,
+                        "resultado": "LISTAR" if ws=="-" else "RECIBIDA", "ultima_peticion": time.time()}
     if peticion.get("tipo")=="LISTAR":
         listarEstaciones(producer, peticion)
         if producer.flush(10)==0:
@@ -327,6 +334,7 @@ def procesarPeticion(consumer, producer, msg):
         return
     if msg.offset() < ultimaPeticion:        
         registrarMensaje(f"{operador} - petición de riego en {ws} caducada, se descarta")
+        operadores[operador]["resultado"]="DENEGADA"
         registrarAuditoria(peticion.get("ip", "-"), operador, "PETICION_RIEGO", f"{ws} -> DENEGADA, peticion caducada")        
         responderPeticion(producer, peticion, "DENEGADA", "peticion caducada")
         if producer.flush(10)==0:
@@ -338,6 +346,7 @@ def procesarPeticion(consumer, producer, msg):
     responderPeticion(producer,peticion,"RECIBIDA","Peticion recibida, comprobando estado")
  
     resultado,motivo=evaluarPeticion(peticion)
+    operadores[operador]["resultado"]=resultado
     registrarMensaje(f"{operador} - petición de riego en {ws} -> {resultado}, {motivo}")        
     registrarAuditoria(peticion.get("ip", "-"), operador, "PETICION_RIEGO", f"{ws} durante {tiempo} s -> {resultado}, {motivo}")
     responderPeticion(producer,peticion, resultado,motivo)
@@ -509,7 +518,7 @@ def registrarMensaje(texto):
     if len(mensajes_panel) > MAX_MENSAJES:
         mensajes_panel.pop(0)
 
-def generarEstadoJSON():
+def leerEstaciones():
     conexion=sqlite3.connect(DB_PATH)
     cursor=conexion.cursor()
     cursor.execute("SELECT id_estacion, ubicacion, estado, caudal, volumen, operador, ultimo_fin, ultimo_operador, ultimo_volumen, ultimo_motivo FROM estaciones")    
@@ -530,16 +539,21 @@ def generarEstadoJSON():
             "ultimo_volumen": fila[8],
             "ultimo_motivo": fila[9],
         })
+    return estaciones
+#juntamos los datos que necesita el panel en un JSON
+#para GET /api/estado
+def generarEstadoJSON():
+    estaciones=leerEstaciones()
     datos={
         "estaciones": estaciones,
         "mensajes": mensajes_panel,
+        "operadores": list(operadores.values()),
         "ahora": time.time(), 
         "kafka": f"{IP_KAFKA}:{PORT_KAFKA}",
         "kafka_ok": kafka_ok,
         "hora": datetime.now(ZONA_HORARIA).strftime("%d/%m/%Y %H:%M:%S"),
     }
     return json.dumps(datos)
-
 
 def vigilarKafka():
     global kafka_ok
@@ -631,7 +645,7 @@ def atenderNavegador(conn, addr):
             return
         metodo, ruta, cabeceras, cuerpo = peticion
         #en Railway addr es el proxy
-        #la IP real viene en la cabecera X-Forwarded-For
+        #la IP real viene en la cabecera X-Real-IP
         ip=cabeceras.get("x-real-ip", addr[0])
         carpeta=os.path.dirname(os.path.abspath(__file__))
 
@@ -652,6 +666,30 @@ def atenderNavegador(conn, addr):
             fichero.close()
         elif metodo=="GET" and ruta=="/api/estado":
             responderHTTP(conn, "application/json", generarEstadoJSON())
+        
+        #permitimos consultar el estado de los FO, las WS y los riegos en curos
+        elif metodo=="GET" and ruta=="/api/estaciones":
+            responderHTTP(conn, "application/json", json.dumps(leerEstaciones(), ensure_ascii=False))
+        elif metodo=="GET" and ruta.startswith("/api/estaciones/"):
+            id_ws=ruta.split("/")[3] 
+            #/api/estaciones/WS-01 es ["", "api", "estaciones", "WS-01"]
+            encontrada=None
+            for estacion in leerEstaciones():
+                if estacion["id"]==id_ws:
+                    encontrada=estacion
+            if encontrada is None:
+                responderHTTP(conn, "text/plain", f"La estacion {id_ws} no existe", "404 Not Found")
+            else:
+                responderHTTP(conn, "application/json", json.dumps(encontrada, ensure_ascii=False))
+        elif metodo=="GET" and ruta=="/api/riegos":
+            riegos=[]
+            for estacion in leerEstaciones():
+                if estacion["estado"]=="WATERING":
+                    riegos.append(estacion)
+            responderHTTP(conn, "application/json", json.dumps(riegos, ensure_ascii=False))
+        elif metodo=="GET" and ruta=="/api/operadores":
+            responderHTTP(conn, "application/json", json.dumps(list(operadores.values()), ensure_ascii=False))
+        #auditoria:
         elif metodo=="GET" and ruta=="/api/auditoria":
             responderHTTP(conn, "application/json", json.dumps(auditoria_panel, ensure_ascii=False))
         elif metodo=="POST" and ruta=="/api/ordenes":

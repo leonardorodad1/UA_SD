@@ -5,6 +5,9 @@ from confluent_kafka import Consumer, Producer, KafkaError
 import sys
 import json
 import time
+import socket
+import os
+
 #ARGUMENTOS
 #IP y puerto del Broker/Bootstrap-server del gestor de colas.
 # ID del operador: Identificador único con que ese operador está dado de alta en CENTRAL.
@@ -65,7 +68,7 @@ def escucharRespuestas(consumer):
 
 def solicitarRiego(ws, tiempo):
     
-    peticion={"operador": ID_OPERADOR, "ws":ws, "tiempo":tiempo,"ts":time.time()}
+    peticion={"operador": ID_OPERADOR, "ws":ws, "tiempo":tiempo,"ts":time.time(), "ip": IP_EQUIPO}
     print(f"Envio la peticion: {peticion}")
 
     try:
@@ -111,7 +114,7 @@ def esperarFin(ts,tiempo):
 
 #pide a la central la lista de estaciones disponibles y espera a que conteste
 def verEstaciones():
-    peticion={"operador": ID_OPERADOR, "tipo": "LISTAR", "ts": time.time()}
+    peticion={"operador": ID_OPERADOR, "tipo": "LISTAR", "ts": time.time(), "ip": IP_EQUIPO}
     try:
         producer.produce(TOPIC_PETICIONES, key=ID_OPERADOR, value=json.dumps(peticion))
     except BufferError:
@@ -184,6 +187,17 @@ if len(sys.argv)==4 or len(sys.argv)==5:
     ID_OPERADOR = sys.argv[3]
     FICHERO = sys.argv[4] if len(sys.argv)==5 else None
     INICIO=time.time()
+    
+    #IP de este equipo, para que la auditoria sepa quien y desde donde
+    IP_EQUIPO=os.environ.get("IP_EQUIPO", "")
+    if IP_EQUIPO=="":
+        #socket udp que no establece conexion
+        s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80)) #eligimos por que red saldriamos
+        IP_EQUIPO=s.getsockname()[0]
+        s.close()
+    print(f"IP de este equipo: {IP_EQUIPO}")
+    
     producer = Producer({"bootstrap.servers": f"{IP_K}:{PORT_K}"})
 
         #group id fijo por operador
