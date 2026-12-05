@@ -241,11 +241,16 @@ def cargarEstaciones():
         cursor.execute("ALTER TABLE estaciones ADD COLUMN ultimo_volumen REAL")
     if "ultimo_motivo" not in columnas:
         cursor.execute("ALTER TABLE estaciones ADD COLUMN ultimo_motivo TEXT")
-    
-    
+    #Columnas nuevas para OpenWeather
+    if "temperatura" not in columnas:
+        cursor.execute("ALTER TABLE estaciones ADD COLUMN temperatura REAL")
+    if "clima" not in columnas:
+        cursor.execute("ALTER TABLE estaciones ADD COLUMN clima TEXT")
+    if "alerta_clima" not in columnas:
+        cursor.execute("ALTER TABLE estaciones ADD COLUMN alerta_clima INTEGER NOT NULL DEFAULT 0")
+        
     #las dejamos en desconectadas al iniciarla
-    cursor.execute("UPDATE estaciones SET estado='DISCONNECTED', caudal=0, volumen=0, operador='-'")
-    
+    cursor.execute("UPDATE estaciones SET estado='DISCONNECTED', caudal=0, volumen=0, operador='-', alerta_clima=0")    
     conexion.commit()
     
     cursor.execute("SELECT * FROM estaciones")                    
@@ -265,19 +270,22 @@ def evaluarPeticion(peticion):
     try:
         cursor = conexion.cursor()
         #intentamos reservar la estacion: solo cambia si esta AVAILABLE en este mismo instante
-        cursor.execute("UPDATE estaciones SET estado='WATERING', operador=:op, caudal=0, volumen=0 WHERE id_estacion=:idbuscado AND estado='AVAILABLE'",{"op": peticion["operador"], "idbuscado": peticion["ws"]})
+        cursor.execute("UPDATE estaciones SET estado='WATERING', operador=:op, caudal=0, volumen=0 WHERE id_estacion=:idbuscado AND estado='AVAILABLE' AND alerta_clima=0",{"op": peticion["operador"], "idbuscado": peticion["ws"]})
         conexion.commit()
         
         if cursor.rowcount == 1:
             return "AUTORIZADA", "estacion disponible"
         #si no se ha podido reservar miramos el porque
-        cursor.execute("SELECT estado FROM estaciones where id_estacion=:idbuscado", {"idbuscado": peticion["ws"]})
+        cursor.execute("SELECT estado, alerta_clima FROM estaciones where id_estacion=:idbuscado", {"idbuscado": peticion["ws"]})
         fila=cursor.fetchone()
     finally:
         conexion.close()
     
     if fila is None:
         return "DENEGADA", "estación no registrada"
+    if fila[1]==1:
+        return "DENEGADA", "alerta climática en la estación"
+    
     return "DENEGADA", f"estación en estado {fila[0]}"
 
 #dejamos en el wm.respuesta un mensajae para el FO que hizo la peticion
@@ -521,7 +529,7 @@ def registrarMensaje(texto):
 def leerEstaciones():
     conexion=sqlite3.connect(DB_PATH)
     cursor=conexion.cursor()
-    cursor.execute("SELECT id_estacion, ubicacion, estado, caudal, volumen, operador, ultimo_fin, ultimo_operador, ultimo_volumen, ultimo_motivo FROM estaciones")    
+    cursor.execute("SELECT id_estacion, ubicacion, estado, caudal, volumen, operador, ultimo_fin, ultimo_operador, ultimo_volumen, ultimo_motivo, temperatura, clima, alerta_clima FROM estaciones")
     filas=cursor.fetchall()
     conexion.close()
 
@@ -538,6 +546,9 @@ def leerEstaciones():
             "ultimo_operador": fila[7],
             "ultimo_volumen": fila[8],
             "ultimo_motivo": fila[9],
+            "temperatura": fila[10],
+            "clima": fila[11],
+            "alerta_clima": fila[12]==1, #convertimos a booleano para el JSON
         })
     return estaciones
 #juntamos los datos que necesita el panel en un JSON
@@ -690,6 +701,34 @@ def atenderNavegador(conn, addr):
             else:
                 texto=ejecutarOrdenCentral(accion, ws, int(tiempo) if tiempo.isdigit() else 0, ip)
                 responderHTTP(conn, "text/plain", texto)
+        #WM_W informa del clima y la alerta
+        elif metodo=="PUT" and ruta.startswith("/api/clima/"):
+            id_ws=ruta.split("/")[3] #"/api/clima/WS-01" -> ["", "api", "clima", "WS-01"]
+            datos=json.loads(cuerpo) #{"temperatura": 17.6, "clima": "Clouds", "alerta": false}
+            texto=actualizarClima(id_ws, datos.get("temperatura"), datos.get("clima", "-"), datos.get("alerta", False), ip)
+            if texto is None:
+                responderHTTP(conn, "text/plain", f"La estacion {id_ws} no existe", "404 Not Found")
+            else:
+                responderHTTP(conn, "text/plain", texto)
+        #wm_w cambia la ubicacion de una WS
+        elif metodo=="PUT" and ruta.startswith("/api/estaciones/") and ruta.endswith("/ubicacion"):
+            id_ws=ruta.split("/")[3] #"/api/estaciones/WS-01/ubicacion" -> ["", "api", "estaciones", "WS-01", "ubicacion"]
+            datos=json.loads(cuerpo) #{"ubicacion": "Elche"}
+            nueva_ubicacion=datos.get("ubicacion", "")
+            if nueva_ubicacion=="":
+                responderHTTP(conn, "text/plain", "Ubicacion no valida", "400 Bad Request")
+            else:
+                conexion=sqlite3.connect(DB_PATH)
+                cursor=conexion.cursor()
+                cursor.execute("UPDATE estaciones SET ubicacion=:ubicacion WHERE id_estacion=:idbuscado", {"ubicacion": nueva_ubicacion, "idbuscado": id_ws})
+                conexion.commit()
+                if cursor.rowcount==1:
+                    registrarMensaje(f"WM_W - {id_ws} cambia su ubicacion a {nueva_ubicacion}")
+                    registrarAuditoria(ip, "WM_W", "CAMBIO_UBICACION", f"{id_ws} -> {nueva_ubicacion}")
+                    responderHTTP(conn, "text/plain", f"Ubicacion de {id_ws} cambiada a {nueva_ubicacion}")
+                else:
+                    responderHTTP(conn, "text/plain", f"La estacion {id_ws} no existe", "404 Not Found")
+                conexion.close()
         else:
             responderHTTP(conn, "text/plain", "Ruta no encontrada", "404 Not Found")
     except (ValueError, AttributeError):
@@ -759,6 +798,53 @@ def leerPeticionHTTP(conn):
             break
         cuerpo+=trozo
     return metodo, ruta, cabeceras, cuerpo.decode(FORMAT)
+
+
+#WM_W nos informa del clima de una WS (PUT /api/clima/<id>)
+#guardamos el clima, si hay alerta, dejamos la WS fuera de servicio
+#si esta regando, termina de regar y luego OUT_OF_SERVICE
+def actualizarClima(id_ws, temperatura, clima, alerta, ip):
+    conexion=sqlite3.connect(DB_PATH)
+    cursor=conexion.cursor()
+    cursor.execute("SELECT estado, alerta_clima FROM estaciones WHERE id_estacion=:idbuscado", {"idbuscado": id_ws})
+    fila=cursor.fetchone()
+    if fila is None:
+        conexion.close()
+        return None #la estacion no existe
+    estado=fila[0]
+    alerta_antes=(fila[1]==1) #para saber si la alerta es nueva o ya la teniamos
+    cursor.execute("UPDATE estaciones SET temperatura=:t, clima=:c, alerta_clima=:a WHERE id_estacion=:idbuscado",
+                   {"t": temperatura, "c": clima, "a": 1 if alerta else 0, "idbuscado": id_ws})
+
+    if alerta:
+        if not alerta_antes:
+            #alerta nueva: avisamos una sola vez y mandamos el mensaje de parada a la WS
+            registrarMensaje(f"WM_W - alerta climatica en {id_ws}: {clima}, {temperatura} ºC")
+            registrarAuditoria(ip, "WM_W", "ALERTA_CLIMA", f"{id_ws}: {clima}, {temperatura} ºC")
+            orden={"ws": id_ws, "orden": "PARADA_CLIMA", "ts": time.time()}
+            producer_web.produce(TOPIC_ORDENES, key=id_ws, value=json.dumps(orden))
+            if estado=="WATERING":
+                registrarMensaje(f"CENTRAL - {id_ws} termina su riego y despues queda OUT_OF_SERVICE")
+        #si esta libre la paramos ya
+        #si esta regando se parara en el siguiente aviso tras el FIN
+        if estado=="AVAILABLE":
+            cursor.execute("UPDATE estaciones SET estado='OUT_OF_SERVICE' WHERE id_estacion=:idbuscado", {"idbuscado": id_ws})
+            registrarMensaje(f"CENTRAL - {id_ws} OUT_OF_SERVICE por alerta climatica")
+            registrarAuditoria(ip, "CENTRAL", "CAMBIO_ESTADO", f"{id_ws} AVAILABLE -> OUT_OF_SERVICE por alerta climatica")
+    elif alerta_antes:
+        #la alerta se ha cancelado restauramos la WS
+        registrarMensaje(f"WM_W - fin de la alerta climatica en {id_ws}")
+        registrarAuditoria(ip, "WM_W", "FIN_ALERTA_CLIMA", f"{id_ws}: {clima}, {temperatura} ºC")
+        orden={"ws": id_ws, "orden": "REANUDAR_CLIMA", "ts": time.time()}
+        producer_web.produce(TOPIC_ORDENES, key=id_ws, value=json.dumps(orden))
+        if estado=="OUT_OF_SERVICE":
+            cursor.execute("UPDATE estaciones SET estado='AVAILABLE' WHERE id_estacion=:idbuscado", {"idbuscado": id_ws})
+            registrarMensaje(f"CENTRAL - {id_ws} restaurada, estado AVAILABLE")
+            registrarAuditoria(ip, "CENTRAL", "CAMBIO_ESTADO", f"{id_ws} OUT_OF_SERVICE -> AVAILABLE, fin de la alerta climatica")
+    conexion.commit()
+    conexion.close()
+    producer_web.flush(5)
+    return f"Clima de {id_ws} actualizado"
 
 ######################### MAIN ##########################
 
