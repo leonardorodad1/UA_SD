@@ -1340,3 +1340,15 @@ td.mas:hover {
     transition: none;
   }
 }
+/* aviso de alerta climatica de WM_W en la tabla y en el detalle */
+.alerta-clima {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #ff7300;
+  background: #ffedd5;
+  white-space: nowrap;
+}

@@ -272,6 +272,15 @@ def escucharOrdenes(consumer):
             #iniciar riego
             if orden["orden"]=="START":
                 iniciarRiego(int(orden["tiempo"]),orden["operador"],orden["ts_peticion"])
+            #informa si ha habido un cambio con el clima
+            elif orden["orden"]=="PARADA_CLIMA":
+                if regando:
+                    print("ALERTA CLIMATICA: el riego actual termina y despues la estacion queda OUT OF SERVICE")
+                else:
+                    print("ALERTA CLIMATICA: la estacion queda OUT OF SERVICE hasta que mejore el tiempo")
+            elif orden["orden"]=="REANUDAR_CLIMA":
+                print("Fin de la alerta climatica: la estacion vuelve a estar disponible")
+            
             #la central ha bloqueado la estacion y cortamos el riego si lo hay
             elif orden["orden"]=="STOP":
                 if regando:

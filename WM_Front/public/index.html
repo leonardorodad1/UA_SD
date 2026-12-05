@@ -93,6 +93,7 @@
                   <th>ID</th>
                   <th>Location</th>
                   <th>Status</th>
+                  <th>Weather</th>
                   <th class="derecha">Flow (L/min)</th>
                   <th class="derecha">Water supplied (L)</th>
                   <th>Operator</th>
@@ -120,6 +121,7 @@
             <button class="filtro" id="filtro_fugas" onclick="elegirFiltro('fugas')">Leaks</button>
             <button class="filtro" id="filtro_central" onclick="elegirFiltro('central')">Central orders</button>
             <button class="filtro" id="filtro_conexion" onclick="elegirFiltro('conexion')">Connections</button>
+            <button class="filtro" id="filtro_clima" onclick="elegirFiltro('clima')">Weather</button>
             <select id="filtro_ws" onchange="pintarMensajes(ultimos_mensajes)" aria-label="Filter by station">
               <option value="">All stations</option>
             </select>

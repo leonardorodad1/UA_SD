@@ -18,6 +18,19 @@ var ultimos_mensajes = [];
 var filtro = "todos";
 var LONGITUD_ANILLO = 2 * Math.PI * 44;
 
+//texto de la columna Weather
+function textoClima(ws) {
+  
+  if (ws.temperatura == null) { 
+    return "<span class='vacio'>—</span>"; 
+  }
+  var texto = ws.clima + ": <span class='numero'>" + ws.temperatura.toFixed(1) + " ºC</span>";
+  if (ws.alerta_clima) { 
+    texto += " <span class='alerta-clima'>Weather alert</span>"; 
+  }
+  return texto;
+}
+
 function progresoRiego(ws) {
   if (ws.estado != "WATERING" || ws.riego == null) { return null; }
   var lleva = Math.round(ahora_central - ws.riego.inicio);
@@ -195,6 +208,7 @@ function pintarTabla(estaciones) {
       + "<td class='id'><span class='idb'>" + ws.id + "</span></td>"
       + "<td>" + ws.ubicacion + "</td>"
       + "<td><span class='etiqueta " + ws.estado + "'>" + TEXTO_ESTADO[ws.estado] + "</span>"
+      + "<td>" + textoClima(ws) + "</td>" //añado columna Weather
       + (progresoRiego(ws) ? "<span class='progreso-tabla numero'><span class='barra'><i style='width:" + Math.round(progresoRiego(ws).lleva * 100 / progresoRiego(ws).total) + "%'></i></span>" + progresoRiego(ws).lleva + " / " + progresoRiego(ws).total + " s</span>" : "")
       + "</td>"
       + "<td class='derecha numero'>" + ws.caudal.toFixed(1) + "</td>"
@@ -204,8 +218,8 @@ function pintarTabla(estaciones) {
       + "<td class='mas' onclick=\"abrirMenu(event, '" + ws.id + "')\" title='Orders for this station'>⋯</td>"
       + "</tr>";
   }
-  if (estaciones.length == 0) { html = "<tr><td colspan='9' class='aviso'>No stations registered yet.</td></tr>"; }
-  else if (visibles == 0) { html = "<tr><td colspan='9' class='aviso'>No stations match this filter.</td></tr>"; }
+  if (estaciones.length == 0) { html = "<tr><td colspan='10' class='aviso'>No stations registered yet.</td></tr>"; }
+  else if (visibles == 0) { html = "<tr><td colspan='10' class='aviso'>No stations match this filter.</td></tr>"; }
   document.getElementById("tabla").innerHTML = html;
   document.getElementById("num_estaciones").textContent = estaciones.length;
   document.getElementById("marcar_todas").checked = visibles > 0 && marcadas_visibles == visibles;
@@ -234,6 +248,7 @@ function pintarDetalle(estaciones) {
           "<div class='detalle'>"
         + "<p class='titulo'>" + ws.id + "</p>"
         + "<p class='lugar'>" + ws.ubicacion + "</p>"
+        + "<div class='fila-dato'><span>Weather</span><b>" + textoClima(ws) + "</b></div>"
         + "<span class='etiqueta " + ws.estado + "'>" + TEXTO_ESTADO[ws.estado] + "</span>"
         + "<div class='medidor'>"
         + "<div class='anillo" + (sin_dato ? " girando" : "") + "'><svg viewBox='0 0 104 104'><circle class='fondo' cx='52' cy='52' r='44' />"
@@ -338,6 +353,7 @@ function pasaFiltro(texto) {
   if (ws != "" && texto.indexOf(ws) < 0) { return false; }
   if (filtro == "peticiones") { return texto.indexOf("petición") >= 0 || texto.indexOf("inicio de riego") >= 0 || texto.indexOf("Fin por") >= 0; }
   if (filtro == "fugas")      { return texto.indexOf("fuga") >= 0 || texto.indexOf("LEAK") >= 0; }
+  if (filtro == "clima")      { return texto.indexOf("WM_W -") >= 0 || texto.indexOf("alerta climatica") >= 0; }
   if (filtro == "central")    { return texto.indexOf("CENTRAL -") >= 0; }
   if (filtro == "conexion")   { return texto.indexOf("autenticada") >= 0 || texto.indexOf("registrada") >= 0 || texto.indexOf("DISCONNECTED") >= 0 || texto.indexOf("Kafka") >= 0; }
   return true;
@@ -345,7 +361,7 @@ function pasaFiltro(texto) {
 
 function elegirFiltro(nombre) {
   filtro = nombre;
-  var nombres = ["todos", "peticiones", "fugas", "central", "conexion"];
+  var nombres = ["todos", "peticiones", "fugas", "central", "conexion","clima"];
   for (var i = 0; i < nombres.length; i++) {
     document.getElementById("filtro_" + nombres[i]).className = nombres[i] == nombre ? "filtro activo" : "filtro";
   }
@@ -362,7 +378,10 @@ function pintarMensajes(mensajes) {
     var hora = texto.substring(1, 9);
     var resto = texto.substring(11);
     var color = "";
-    if (texto.indexOf("resuelta") >= 0) { color = "verde"; }
+    //mantengo colores de msgs para nuevas alertas de wm_w
+    if (texto.indexOf("resuelta") >= 0 || texto.indexOf("fin de la alerta") >= 0 || texto.indexOf("restablecida") >= 0 || texto.indexOf("restaurada") >= 0) { color = "verde"; }
+    else if (texto.indexOf("Imposible") >= 0 || texto.indexOf("no existe") >= 0 || texto.indexOf("no es valida") >= 0) { color = "rojo"; }
+    else if (texto.indexOf("alerta climatica") >= 0) { color = "naranja"; }
     else if (texto.indexOf("LEAK") >= 0 || texto.indexOf("fuga") >= 0) { color = "rojo"; }
     else if (texto.indexOf("DISCONNECTED") >= 0) { color = "gris"; }
     else if (texto.indexOf("perdido") >= 0) { color = "rojo"; }

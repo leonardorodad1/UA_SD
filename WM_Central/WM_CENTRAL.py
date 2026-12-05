@@ -689,6 +689,18 @@ def atenderNavegador(conn, addr):
         #auditoria:
         elif metodo=="GET" and ruta=="/api/auditoria":
             responderHTTP(conn, "application/json", json.dumps(auditoria_panel, ensure_ascii=False))
+        
+        #avisos de wm_w
+        elif metodo=="POST" and ruta=="/api/mensajes":
+            datos=json.loads(cuerpo) #{"texto": "Imposible acceder al clima..."}
+            texto=datos.get("texto", "")
+            if texto=="":
+                responderHTTP(conn, "text/plain", "Mensaje vacio", "400 Bad Request")
+            else:
+                registrarMensaje(f"WM_W - {texto}")
+                registrarAuditoria(ip, "WM_W", "AVISO_CLIMA", texto)
+                responderHTTP(conn, "text/plain", "Mensaje recibido")
+        
         elif metodo=="POST" and ruta=="/api/ordenes":
             orden=json.loads(cuerpo) #{"accion": "BLOCK", "ws": "WS-01", "tiempo": 10}
             accion=orden.get("accion", "")
