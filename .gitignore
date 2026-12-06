@@ -5,7 +5,9 @@
 *.venv
 *venv
 #añadimos certificados y claves privadas
-certs/key.pem
+*_key.pem
+credenciales_*.json
+secretos.env
 apikey.txt
 auditoria.log
 #node
