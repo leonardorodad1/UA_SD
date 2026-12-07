@@ -11,6 +11,9 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 #seguridad
 import secrets
+#autenticacion segura
+import ssl
+from cryptography.fernet import Fernet #generar claves unicas para cada ws
 
 #Const de configuración
 HEADER = 64
@@ -60,83 +63,11 @@ def handle_client(conn, addr):
         
         partes = msg.split("#")
         
-        #caso de registar una 
-        if len(partes) ==3 and partes[0]!="AVERIA":
-            tipo = partes[0]
-            idestacion=partes[1]
-            ubicacion=partes[2]        
-            #comprobamos campos
-            if tipo!="REGISTRO":
-                print("Error intentando leer los argumentos")
-                conn.send("Los argumentos pasados no son correctos, formato correcto: 'REGISTRO#ID_ESTACION#UBICACION'".encode(FORMAT))
-            else:
-                if idestacion=="" or ubicacion=="":
-                    print("Error intentando leer los argumentos")
-                    conn.send("Los argumentos pasados no son correctos, formato correcto: 'REGISTRO#ID_ESTACION#UBICACION'".encode(FORMAT))
-                else:
-                    print(f" He recibido del cliente [{addr}] el mensaje: {msg}")
-                    print(f"Estacion: {idestacion}")
-                    print(f"Ubicacion: {ubicacion}")
-                    #compruebo que no existe ya en la base de datos
-                    
-                    conexion = sqlite3.connect(DB_PATH)
-                    cursor= conexion.cursor()
-                    
-                    cursor.execute("SELECT * FROM estaciones")                    
-                    listaestaciones =cursor.fetchall()#obtengo todas las filas
-                    #esto devuelve [ (idestacion1,estacion1, estado), (idestacion2,estacion2, estado)]
-
-                    existe=False
-                    if len(listaestaciones)!=0:
-                        #buscamos si hay algo asi:
-                        #('WS-04', 'River Park', 'AVAILABLE') buscamos id
-                        for estacion in listaestaciones:
-                            if estacion[0] == idestacion:
-                                existe=True
-                                break
-                    #si existe una id igual, no insertamos 
-                    if existe:
-                        print("Error intentando introducir a la bd")
-                        conn.send(f"El id introducido ya está registrado".encode(FORMAT))
-                    else:                                
-                        #lo meto a la base de datos
-                        cursor.execute("INSERT INTO estaciones (id_estacion, ubicacion, estado) VALUES (?,?,'AVAILABLE')",(idestacion,ubicacion))
-                        conexion.commit()
-                        ultimo_latido[idestacion]=time.time()
-                        registrarMensaje(f"{idestacion} - registrada en {ubicacion}")
-                        conn.send(f"STATUS#OK#Estacion registrada correctamente".encode(FORMAT))
-                    
-                    conexion.close()
-                    
-        elif partes[0]=="AUT" and len(partes)==2:
-            id_ws=partes[1]
-            conexion=sqlite3.connect(DB_PATH)
-            
-            cursor=conexion.cursor()
-            cursor.execute("SELECT * FROM estaciones")                    
-
-            listaestaciones=cursor.fetchall()
-            
-            existe=False
-            #buscamos la estaicon
-            for estacion in listaestaciones:
-                if estacion[0]==id_ws:
-                    existe=True
-                    ubicacion=estacion[1]
-                    break
-            if existe:
-                #en caso de que exista, acutalizamos estaddo
-                cursor.execute("UPDATE estaciones SET estado='AVAILABLE' where id_estacion=:idbuscado AND estado!='OUT_OF_SERVICE'", {"idbuscado" : id_ws})
-                conexion.commit()
-                ultimo_latido[id_ws]=time.time()
-                registrarMensaje(f"{id_ws} - autenticada en {ubicacion}")
-                registrarAuditoria(addr[0], id_ws, "AUT_OK", f"Autenticada en {ubicacion}")
-                conn.send(f"STATUS#OK#Autenticada en {ubicacion}".encode(FORMAT))
-            else:
-                conn.send("STATUS#ERROR#Estacion no registrada".encode(FORMAT))
-                registrarAuditoria(addr[0], id_ws, "AUT_KO", "Estacion no registrada")
-            
-            conexion.close()   
+        #el registro pasa a ser tarea de registry
+        #AUtenticacion nueva
+        #AUT#ID#TOKEN#IP-> la WS se autentica con el token que le dio WM_Registry
+        if partes[0]=="AUT" and len(partes)==4:
+            autenticar(conn, addr, partes[1], partes[2], partes[3])
         #CONTROLO CASO DE AVERIA RECIBO AVERIA#IDESTACION#ESTADO
         elif partes[0]=="AVERIA" and len(partes)==3:
             
@@ -188,17 +119,57 @@ def handle_client(conn, addr):
                 conn.send("STATUS#OK#Latido recibido".encode(FORMAT))
         else:
             print("Error intentando leer el mensaje")
-            conn.send("El mensaje pasado no es correcto, formato registro: 'REGISTRO#ID_ESTACION#UBICACION', formato autenticar: 'AUT#ID_ESTACION'".encode(FORMAT))
+            conn.send("STATUS#ERROR#Formato: AUT#ID#TOKEN#IP, LATIDO#ID o AVERIA#ID#ESTADO".encode(FORMAT))
             registrarAuditoria(addr[0], "-", "ERROR", f"Mensaje no valido: {msg}")
             
     print("ADIOS. TE ESPERO EN OTRA OCASION")
     conn.close()
 
+#Comprobamos que la WS esta registrada, que el token es el suyo y que no ha caducado
+#si se cumple devolvemos su clave de cifrado simetrico, unica para esa WS
+def autenticar(conn, addr, id_ws, token, ip_ws):
+    ip=ip_ws if ip_ws!="" else addr[0] #la IP que nos manda la WS (en Railway seria el proxy)
+    conexion=sqlite3.connect(DB_PATH)
+    cursor=conexion.cursor()
+    cursor.execute("SELECT ubicacion, token, token_caduca, clave FROM estaciones WHERE id_estacion=:idbuscado", {"idbuscado": id_ws})
+    fila=cursor.fetchone()
+    if fila is None or fila[1] is None:
+        #no existe, o es de antes del Registry (no tiene token)
+        respuesta="STATUS#ERROR#Estacion no registrada en WM_Registry"
+        registrarAuditoria(ip, id_ws, "AUT_KO", "Estacion no registrada")
+    elif not secrets.compare_digest(fila[1], token):
+        respuesta="STATUS#ERROR#Token incorrecto"
+        registrarAuditoria(ip, id_ws, "AUT_KO", "Token incorrecto")
+    elif fila[2] is None or fila[2] < time.time():
+        respuesta="STATUS#ERROR#Token caducado, date de alta otra vez en WM_Registry"
+        registrarAuditoria(ip, id_ws, "AUT_KO", "Token caducado")
+    else:
+        ubicacion=fila[0]
+        clave=fila[3]
+        nueva=clave is None
+        if nueva:
+            #primera autenticacion generamos una clave unica para esta WS
+            clave=Fernet.generate_key().decode(FORMAT)
+            cursor.execute("UPDATE estaciones SET clave=:clave WHERE id_estacion=:idbuscado", {"clave": clave, "idbuscado": id_ws})
+        cursor.execute("UPDATE estaciones SET estado='AVAILABLE' WHERE id_estacion=:idbuscado AND estado!='OUT_OF_SERVICE'", {"idbuscado": id_ws})
+        conexion.commit()
+        ultimo_latido[id_ws]=time.time()
+        registrarMensaje(f"{id_ws} - autenticada en {ubicacion}" + (", clave de cifrado nueva" if nueva else ""))
+        registrarAuditoria(ip, id_ws, "AUT_OK", f"Autenticada en {ubicacion}" + (", clave nueva" if nueva else ""))
+        respuesta=f"STATUS#OK#{clave}#Autenticada en {ubicacion}"
+    conexion.close()
+    conn.send(respuesta.encode(FORMAT))
+
 def atender_client(conn, addr):
-    #Envoltorio: un cliente que se comporta mal (mensaje raro, corte de red...)
+    #Un cliente que falle (mensaje raro, corte de red...)
     #solo afecta a su propio hilo y la central sigue atendiendo al resto
     try:
+        conn.settimeout(10) #que un cliente que no hace nada no bloquee el hilo para siempre
+        conn=contexto_tls.wrap_socket(conn, server_side=True) #a partir de aqui todo va cifrado con TLS
         handle_client(conn, addr)
+    except ssl.SSLError as e:
+        print(f"[TLS] Conexion rechazada de {addr}: {e}")
+        registrarAuditoria(addr[0], "-", "ERROR", f"Conexion TLS rechazada: {e.reason}")
     except (OSError, ValueError, sqlite3.Error) as e:
         print(f"[ERROR] Atendiendo a {addr}: {e}")
         registrarAuditoria(addr[0], "-", "ERROR", f"Error atendiendo al cliente: {e}")        
@@ -209,7 +180,7 @@ def atender_client(conn, addr):
 
 def start():
     server.listen()
-    print(f"[LISTENING] Servidor a la escucha en {SERVER}")
+    print(f"[LISTENING] Servidor (TLS) a la escucha en {SERVER}:{PORT}")
     CONEX_ACTIVAS = threading.active_count()-1
     print(CONEX_ACTIVAS)
     
@@ -968,6 +939,18 @@ if len(sys.argv)==4 or len(sys.argv)==5:
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1) #reinicia central sin esperar a que el sistema libere el puerto
     server.bind(ADDR) #asociamos el socket a la direccion y puerto del servidor
+
+    #contexto TLS del servidor
+    #certificado publico + clave privada de la Central
+    contexto_tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    try:
+        contexto_tls.load_cert_chain(CERT_CENTRAL, KEY_CENTRAL)
+    except (OSError, ssl.SSLError) as e:
+        print(f"No puedo cargar el certificado de la Central ({CERT_CENTRAL}, {KEY_CENTRAL}): {e}")
+        sys.exit(1)
+    if CENTRAL_API_KEY=="":
+        print("AVISO: no hay CENTRAL_API_KEY. WM_Registry no podra dar de alta estaciones")
+
 
     print("[STARTING] Servidor inicializándose...")
     #cargamos las estaciones de la base de datos
