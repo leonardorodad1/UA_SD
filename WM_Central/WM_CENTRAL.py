@@ -9,6 +9,8 @@ import json
 from urllib.parse import urlparse, parse_qs
 from datetime import datetime
 from zoneinfo import ZoneInfo
+#seguridad
+import secrets
 
 #Const de configuración
 HEADER = 64
@@ -36,6 +38,14 @@ candado_auditoria = threading.Lock() #varios hilos escriben a la vez en el mismo
 
 #para consultar el estado de los FO desde API_CENTRAL
 operadores = {} #ultima actividad de cada FO
+
+#Seguridad
+#certificado y clave privada de la Central para el socket TLS 
+CERT_CENTRAL = os.environ.get("CENTRAL_CERT", "certs/central_cert.pem")
+KEY_CENTRAL = os.environ.get("CENTRAL_KEY", "certs/central_key.pem")
+#clave que tiene que mandar el Registry para dar de alta/baja estaciones
+CENTRAL_API_KEY = os.environ.get("CENTRAL_API_KEY", "")
+errores_cifrado = {} #mensajes de ws q no hemos podido descifrar, para avisarles
 
 def handle_client(conn, addr):
     
@@ -248,6 +258,13 @@ def cargarEstaciones():
         cursor.execute("ALTER TABLE estaciones ADD COLUMN clima TEXT")
     if "alerta_clima" not in columnas:
         cursor.execute("ALTER TABLE estaciones ADD COLUMN alerta_clima INTEGER NOT NULL DEFAULT 0")
+    #Seguridad
+    if "token" not in columnas: #token del Registry
+        cursor.execute("ALTER TABLE estaciones ADD COLUMN token TEXT")
+    if "token_caduca" not in columnas:  #su caducidad
+        cursor.execute("ALTER TABLE estaciones ADD COLUMN token_caduca REAL")
+    if "clave" not in columnas: #la clave de cifrado de cada WS
+        cursor.execute("ALTER TABLE estaciones ADD COLUMN clave TEXT")
         
     #las dejamos en desconectadas al iniciarla
     cursor.execute("UPDATE estaciones SET estado='DISCONNECTED', caudal=0, volumen=0, operador='-', alerta_clima=0")    
@@ -741,6 +758,26 @@ def atenderNavegador(conn, addr):
                 else:
                     responderHTTP(conn, "text/plain", f"La estacion {id_ws} no existe", "404 Not Found")
                 conexion.close()
+        #para contestar al registry
+        #Registry->alta o renovacion de una WS
+        elif metodo=="PUT" and ruta.startswith("/api/estaciones/"):
+            #solo con la clave interna, si no error
+            if not claveInternaValida(cabeceras):
+                responderHTTP(conn, "text/plain", "No autorizado", "401 Unauthorized")
+            else:
+                id_ws=ruta.split("/")[3]
+                datos=json.loads(cuerpo) #{"ubicacion": "Elche", "token": "...", "caduca": 1796...}
+                texto, codigo=altaEstacion(id_ws, datos.get("ubicacion", ""), datos.get("token", ""), datos.get("caduca", 0), ip)
+                responderHTTP(conn, "text/plain", texto, codigo)
+        #Registry-> baja de una WS
+        elif metodo=="DELETE" and ruta.startswith("/api/estaciones/"):
+            #solo con la clave interna
+            if not claveInternaValida(cabeceras):
+                responderHTTP(conn, "text/plain", "No autorizado", "401 Unauthorized")
+            else:
+                id_ws=ruta.split("/")[3]
+                texto, codigo=bajaEstacion(id_ws, ip)
+                responderHTTP(conn, "text/plain", texto, codigo)
         else:
             responderHTTP(conn, "text/plain", "Ruta no encontrada", "404 Not Found")
     except (ValueError, AttributeError):
@@ -857,6 +894,60 @@ def actualizarClima(id_ws, temperatura, clima, alerta, ip):
     conexion.close()
     producer_web.flush(5)
     return f"Clima de {id_ws} actualizado"
+
+#para responder al Registry
+#Comrpobar si la clave es valida
+def claveInternaValida(cabeceras):
+    if CENTRAL_API_KEY=="":
+        return False #sin clave configurada no aceptamos altas de nadie
+    #las rutas solo se aceptan si traen la clave interna en la cabecera X-Api-Key
+    return secrets.compare_digest(cabeceras.get("x-api-key", ""), CENTRAL_API_KEY)
+
+#alta o renovacion de una WS que nos manda registry
+def altaEstacion(id_ws, ubicacion, token, caduca, ip):
+    if id_ws=="" or ubicacion=="" or token=="":
+        return "Faltan datos: ubicacion y token", "400 Bad Request"
+    conexion=sqlite3.connect(DB_PATH)
+    cursor=conexion.cursor()
+    cursor.execute("SELECT id_estacion FROM estaciones WHERE id_estacion=:idbuscado", {"idbuscado": id_ws})
+    if cursor.fetchone() is None:
+        cursor.execute("INSERT INTO estaciones (id_estacion, ubicacion, estado, operador, token, token_caduca) VALUES (:id, :ubicacion, 'DISCONNECTED', '-', :token, :caduca)",
+                       {"id": id_ws, "ubicacion": ubicacion, "token": token, "caduca": caduca})
+        texto=f"Estacion {id_ws} registrada en {ubicacion}"
+        accion="REGISTRO_OK"
+    else:
+        #si existe, el alta renueva el token 
+        cursor.execute("UPDATE estaciones SET ubicacion=:ubicacion, token=:token, token_caduca=:caduca WHERE id_estacion=:id",
+                       {"id": id_ws, "ubicacion": ubicacion, "token": token, "caduca": caduca})
+        texto=f"Estacion {id_ws} ya registrada: token renovado"
+        accion="RENOVACION_TOKEN"
+    conexion.commit()
+    conexion.close()
+    registrarMensaje(f"{id_ws} - registrada en WM_Registry ({ubicacion}), DISCONNECTED hasta que se autentique" if accion=="REGISTRO_OK" else f"{id_ws} - token renovado en WM_Registry")
+    registrarAuditoria(ip, id_ws, accion, f"{texto}")
+    return texto, "200 OK"
+
+#baja de una WS que nos manda registry
+def bajaEstacion(id_ws, ip):
+    conexion=sqlite3.connect(DB_PATH)
+    cursor=conexion.cursor()
+    cursor.execute("SELECT estado FROM estaciones WHERE id_estacion=:idbuscado", {"idbuscado": id_ws})
+    fila=cursor.fetchone()
+    if fila is None:
+        conexion.close()
+        return f"La estacion {id_ws} no existe", "404 Not Found"
+    if fila[0]=="WATERING":
+        conexion.close()
+        return f"La estacion {id_ws} esta regando, no se puede dar de baja ahora", "400 Bad Request"
+    cursor.execute("DELETE FROM estaciones WHERE id_estacion=:idbuscado", {"idbuscado": id_ws})
+    conexion.commit()
+    conexion.close()
+    ultimo_latido.pop(id_ws, None)
+    registrarMensaje(f"{id_ws} - dada de baja en WM_Registry")
+    registrarAuditoria(ip, id_ws, "BAJA", f"Estacion {id_ws} dada de baja")
+    return f"Estacion {id_ws} dada de baja", "200 OK"
+
+
 
 ######################### MAIN ##########################
 
