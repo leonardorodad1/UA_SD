@@ -8,7 +8,7 @@ var ESTADOS = [
 var TEXTO_ESTADO = {};
 for (var k = 0; k < ESTADOS.length; k++) { TEXTO_ESTADO[ESTADOS[k].clave] = ESTADOS[k].texto; }
 
-var TEXTO_MOTIVO = { "TIEMPO": "time limit", "PARADAMANUAL": "stopped at the station", "FUGA": "leak", "BLOQUEO": "blocked by CENTRAL", "MONITOR": "monitor down", "AVERIA": "engine failure" };
+var TEXTO_MOTIVO = { "TIEMPO": "time limit", "PARADAMANUAL": "stopped at the station", "FUGA": "leak", "BLOQUEO": "blocked by CENTRAL","CENTRAL": "stopped by CENTRAL", "MONITOR": "monitor down", "AVERIA": "engine failure" };
 var seleccionada = null;
 var marcadas = {};
 var filtro_estado = "";
@@ -309,6 +309,7 @@ function limpiarSeleccion() {
 function sirveOrden(orden, estado) {
   if (orden == "START") { return estado == "AVAILABLE"; }
   if (orden == "BLOCK") { return estado != "DISCONNECTED" && estado != "OUT_OF_SERVICE"; }
+  if (orden == "STOP") { return estado == "WATERING"; }
   return estado == "OUT_OF_SERVICE";
 }
 
@@ -322,7 +323,7 @@ function idsMarcados() {
 
 function actualizarBotones() {
   var ids = idsMarcados();
-  var puede = { "START": false, "BLOCK": false, "ACTIVATE": false };
+  var puede = { "START": false, "BLOCK": false, "ACTIVATE": false, "STOP": false };
   for (var i = 0; i < ultimas_estaciones.length; i++) {
     var ws = ultimas_estaciones[i];
     if (!marcadas[ws.id]) { continue; }
@@ -332,6 +333,7 @@ function actualizarBotones() {
   document.getElementById("boton_START").disabled = !puede.START;
   document.getElementById("boton_BLOCK").disabled = !puede.BLOCK;
   document.getElementById("boton_ACTIVATE").disabled = !puede.ACTIVATE;
+  document.getElementById("boton_STOP").disabled = !puede.STOP;
   document.getElementById("boton_limpiar").disabled = ids.length == 0;
 }
 
@@ -407,7 +409,9 @@ function abrirMenu(evento, id) {
   menu.innerHTML =
       "<button " + (sirveOrden("START", estado) ? "" : "disabled") + " onclick=\"ordenFila('START','" + id + "')\">Start watering</button>"
     + "<button class='peligro' " + (sirveOrden("BLOCK", estado) ? "" : "disabled") + " onclick=\"ordenFila('BLOCK','" + id + "')\">Put out of service</button>"
-    + "<button " + (sirveOrden("ACTIVATE", estado) ? "" : "disabled") + " onclick=\"ordenFila('ACTIVATE','" + id + "')\">Activate</button>";
+    + "<button " + (sirveOrden("ACTIVATE", estado) ? "" : "disabled") + " onclick=\"ordenFila('ACTIVATE','" + id + "')\">Activate</button>"     
+    + "<button " + (sirveOrden("ACTIVATE", estado) ? "" : "disabled") + " onclick=\"ordenFila('ACTIVATE','" + id + "')\">Activate</button>"
+    + "<button " + (sirveOrden("STOP", estado) ? "" : "disabled") + " onclick=\"ordenFila('STOP','" + id + "')\">Stop watering</button>";
   menu.style.left = Math.min(evento.pageX, window.innerWidth - 220) + "px";
   menu.style.top = (evento.pageY + 6) + "px";
   menu.className = "menu-fila";
@@ -421,13 +425,15 @@ var orden_pendiente = null;
 var TEXTO_ORDEN = {
   "START":    { verbo: "Start watering", boton: "Start watering" },
   "BLOCK":    { verbo: "Put out of service", boton: "Put out of service" },
-  "ACTIVATE": { verbo: "Activate", boton: "Activate" }
+  "ACTIVATE": { verbo: "Activate", boton: "Activate" },
+  "STOP":     { verbo: "Stop watering", boton: "Stop watering" }
 };
 
 function textoConfirmacion(orden, todas, n) {
   var quien = todas ? "Every available station" : "The " + n + " eligible stations";
   if (orden == "START") { return quien + " will open " + (todas ? "its valve" : "their valves") + " for " + arreglarTiempo() + " s."; }
   if (orden == "BLOCK") { return "Any watering in progress will stop and no station will accept new requests until you activate it again."; }
+  if (orden == "STOP") { return "Every selected station that is watering will close its valve. They stay available for new requests."; }
   return "Every selected station that is out of service will become available again.";
 }
 

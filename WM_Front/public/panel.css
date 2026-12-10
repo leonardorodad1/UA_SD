@@ -491,6 +491,12 @@ input {
   color: var(--acento);
 }
 
+.bar-lote .parar {
+  background: #fff;
+  border-color: var(--rojo);
+  color: var(--rojo);
+}
+
 .bar-lote .x {
   border: 0;
   background: transparent;
@@ -1277,6 +1283,10 @@ td.mas:hover {
 
 .conf-aceptar.ACTIVATE {
   background: var(--acento);
+}
+
+.conf-aceptar.STOP {
+  background: var(--rojo);
 }
 
 .conf-botones button:hover {

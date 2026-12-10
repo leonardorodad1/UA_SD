@@ -287,6 +287,12 @@ def escucharOrdenes(consumer):
                     print("La Central ha bloqueado la estación. Finalizando el riego...")
                     motivo_parada="BLOQUEO"
                     pararRiego.set()
+            #la central para el riego desde el panel
+            elif orden["orden"]=="PARAR_RIEGO":
+                if regando:
+                    print("La Central ha parado el riego. Finalizando el riego...")
+                    motivo_parada="CENTRAL"
+                    pararRiego.set()
         except(json.JSONDecodeError, KeyError, TypeError, ValueError):
             continue#ignoramos mensaje no valido
                             

@@ -621,7 +621,21 @@ def ejecutarOrdenCentral(accion, ws, tiempo,ip):
                 registrarMensaje(f"CENTRAL - {id_ws} no estaba fuera de servicio, no se activa")
                 registrarAuditoria(ip, "CENTRAL", "NO ACTIVACION", f"{id_ws} no estaba OUT_OF_SERVICE, no se activa")
             conexion.close()
-
+        
+        #parar el riego en curso desde el panel
+        elif accion=="STOP":
+            conexion=sqlite3.connect(DB_PATH)
+            cursor=conexion.cursor()
+            cursor.execute("SELECT estado, operador FROM estaciones WHERE id_estacion=:idbuscado", {"idbuscado": id_ws})
+            fila=cursor.fetchone()
+            conexion.close()
+            if fila is not None and fila[0]=="WATERING":
+                orden={"ws": id_ws, "orden": "PARAR_RIEGO", "ts": time.time()}
+                producer_web.produce(TOPIC_ORDENES, key=id_ws, value=json.dumps(orden))
+                registrarMensaje(f"CENTRAL - parada del riego de {fila[1]} en {id_ws}")
+                registrarAuditoria(ip, "CENTRAL", "PARADA_RIEGO", f"{id_ws}, riego de {fila[1]}")
+            elif ws!="ALL":
+                registrarMensaje(f"CENTRAL - {id_ws} no esta regando, no hay riego que parar")
     if producer_web.flush(5)!=0:
         return "Kafka no disponible: la orden no ha llegado a las estaciones"
     return f"Orden {accion} ejecutada para {ws}"
@@ -694,7 +708,7 @@ def atenderNavegador(conn, addr):
             accion=orden.get("accion", "")
             ws=orden.get("ws", "")
             tiempo=str(orden.get("tiempo", ""))
-            if accion not in ("START", "BLOCK", "ACTIVATE") or ws=="":
+            if accion not in ("START", "BLOCK", "ACTIVATE", "STOP") or ws=="":
                 responderHTTP(conn, "text/plain", "Orden no valida", "400 Bad Request")
             elif accion=="START" and not (tiempo.isdigit() and int(tiempo)>0):
                 responderHTTP(conn, "text/plain", "Tiempo de riego no valido", "400 Bad Request")
