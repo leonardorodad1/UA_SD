@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import secrets
 #autenticacion segura
 import ssl
-from cryptography.fernet import Fernet #generar claves unicas para cada ws
+from cryptography.fernet import Fernet, InvalidToken #generar claves unicas para cada ws y cifrar/descifrar con ellas
 
 #Const de configuración
 HEADER = 64
@@ -50,6 +50,118 @@ KEY_CENTRAL = os.environ.get("CENTRAL_KEY", "certs/central_key.pem")
 CENTRAL_API_KEY = os.environ.get("CENTRAL_API_KEY", "")
 errores_cifrado = {} #mensajes de ws q no hemos podido descifrar, para avisarles
 
+#funciones para socker monitor -> central 
+
+#leemos clave Fernet de una WS 
+#None si no tiene, no se ha autenticado nunca o se ha dado de baja
+def leerClave(id_ws):
+    conexion=sqlite3.connect(DB_PATH)
+    cursor=conexion.cursor()
+    cursor.execute("SELECT clave FROM estaciones WHERE id_estacion=:idbuscado", {"idbuscado": id_ws})
+    fila=cursor.fetchone()
+    conexion.close()
+    if fila is None:
+        return None
+    return fila[0]
+
+#no podemos descifrar los mensajes de una WS
+#avisamos una sola vez 
+def avisarNoComprensible(id_ws, ip):
+    if id_ws not in errores_cifrado:
+        errores_cifrado[id_ws]=time.time()
+        registrarMensaje(f"{id_ws} - mensajes no comprensibles: la clave de cifrado no coincide")
+        registrarAuditoria(ip, id_ws, "ERROR_CIFRADO", "Mensaje no comprensible, las claves no coinciden")
+
+#volvemos a entender a la WS
+#avisamos de que se ha recuperado
+def avisarComprensible(id_ws):
+    if id_ws in errores_cifrado:
+        del errores_cifrado[id_ws]
+        registrarMensaje(f"{id_ws} - mensajes comprensibles de nuevo, comunicacion restablecida")
+        registrarAuditoria("-", id_ws, "RESTAURACION", "Las claves vuelven a coincidir")
+
+#Formato: CIFRADO#ID#mensaje
+#desciframos con la clave de esa WS y atendemos lo que hay dentro, LATIDO o AVERIA
+def atenderCifrado(conn, addr, id_ws, cifrado):
+    clave=leerClave(id_ws)
+    if clave is None:
+        #no se ha autenticado o ya no esta registrada
+        conn.send("STATUS#ERROR#SIN_CLAVE".encode(FORMAT))
+        return
+    try:
+        #Comprobamos  el HMAC, para ver que cuadre, si cuadra descigra
+        
+        texto=Fernet(clave).decrypt(cifrado.encode(FORMAT)).decode(FORMAT)
+    except InvalidToken:#si no cuadra no es comprensible
+        #la WS cifra con otra clave
+        avisarNoComprensible(id_ws, addr[0])
+        conn.send("STATUS#ERROR#NO_COMPRENSIBLE".encode(FORMAT))
+        return
+    avisarComprensible(id_ws)
+    partes=texto.split("#") #dentro va el mensaje de LATIDO#WS-xx o AVERIA#WS-xx#LEAK
+    if len(partes)<2 or partes[1]!=id_ws:
+        #el ID de dentro tiene que ser el mismo que el de fuera
+        conn.send("STATUS#ERROR#Mensaje no valido".encode(FORMAT))
+        registrarAuditoria(addr[0], id_ws, "ERROR", f"Mensaje no valido: {texto}")
+    elif partes[0]=="LATIDO" and len(partes)==2:
+        procesarLatido(conn, id_ws)
+    elif partes[0]=="AVERIA" and len(partes)==3:
+        procesarAveria(conn, addr, id_ws, partes[2])
+    else:
+        conn.send("STATUS#ERROR#Mensaje no valido".encode(FORMAT))
+        registrarAuditoria(addr[0], id_ws, "ERROR", f"Mensaje no valido: {texto}")
+
+#Ahora proceso los latidos y averias de forma cifrada
+
+#LATIDO#ID ya descifrado
+def procesarLatido(conn, id_ws):
+    ultimo_latido[id_ws]=time.time()
+    
+    conexion=sqlite3.connect(DB_PATH)
+    cursor=conexion.cursor()
+    cursor.execute("SELECT estado FROM estaciones where id_estacion=:idbuscado", {"idbuscado": id_ws})
+    fila=cursor.fetchone()
+    conexion.close()
+    #si la teniamos como desconectada se lo decimos para que vuelva a autenticarse
+    if fila is not None and fila[0]=="DISCONNECTED":
+        conn.send("STATUS#ERROR#DISCONNECTED".encode(FORMAT))
+    else:
+        conn.send("STATUS#OK#Latido recibido".encode(FORMAT))
+
+#AVERIA#ID#LEAK o AVERIA#ID#AVAILABLE ya descifrado 
+def procesarAveria(conn, addr, id_ws, estado_ws):
+    conexion=sqlite3.connect(DB_PATH)
+    
+    cursor=conexion.cursor()
+    if estado_ws=="LEAK":
+        
+         #miramos si estaba regando y para quien, antes de cambiar el estado
+        cursor.execute("SELECT estado, operador FROM estaciones WHERE id_estacion=:idbuscado", {"idbuscado": id_ws})
+        fila=cursor.fetchone()
+        cursor.execute("UPDATE estaciones set estado='LEAK' where id_estacion=:idbuscado",{"idbuscado": id_ws})
+        registrarMensaje(f"{id_ws} - fuga detectada, estado LEAK")
+        registrarAuditoria(addr[0], id_ws, "FUGA", "El Engine no responde, estado LEAK")
+        
+        if fila is not None and fila[0]=="WATERING":
+            #avisamos al operador al que le estabamos regando
+            aviso={"operador": fila[1], "ws": id_ws, "ts": time.time(), "resultado": "AVERIADA",
+                   "motivo": "la estacion ha sufrido una averia durante el riego"}
+            producer_web.produce(TOPIC_RESPUESTAS, key=fila[1], value=json.dumps(aviso))
+            producer_web.flush(5)
+            registrarMensaje(f"{id_ws} - averia durante el riego de {fila[1]}, se le avisa")
+            
+    elif estado_ws=="AVAILABLE":
+        cursor.execute("UPDATE estaciones set estado='AVAILABLE' where id_estacion=:idbuscado AND estado='LEAK'",{"idbuscado": id_ws})
+        if cursor.rowcount==1:
+            registrarMensaje(f"{id_ws} - fuga resuelta, estado AVAILABLE")
+            registrarAuditoria(addr[0], id_ws, "CAMBIO_ESTADO", "Fuga resuelta, LEAK -> AVAILABLE")
+            
+    conexion.commit()
+    cursor.close()
+    conn.send(f"STATUS#OK#Estado de {id_ws} cambia a {estado_ws}".encode(FORMAT))
+    conexion.close()
+
+#funciones p1
 def handle_client(conn, addr):
     
     print(f"[NUEVA CONEXION] {addr} connected.")
@@ -68,58 +180,15 @@ def handle_client(conn, addr):
         #AUT#ID#TOKEN#IP-> la WS se autentica con el token que le dio WM_Registry
         if partes[0]=="AUT" and len(partes)==4:
             autenticar(conn, addr, partes[1], partes[2], partes[3])
-        #CONTROLO CASO DE AVERIA RECIBO AVERIA#IDESTACION#ESTADO
-        elif partes[0]=="AVERIA" and len(partes)==3:
-            
-            id_ws=partes[1]
-            estado_ws=partes[2]
-            conexion=sqlite3.connect(DB_PATH)
-            
-            cursor=conexion.cursor()
-            if estado_ws=="LEAK":
-                
-                 #miramos si estaba regando y para quien, antes de cambiar el estado
-                cursor.execute("SELECT estado, operador FROM estaciones WHERE id_estacion=:idbuscado", {"idbuscado": id_ws})
-                fila=cursor.fetchone()
-                cursor.execute("UPDATE estaciones set estado='LEAK' where id_estacion=:idbuscado",{"idbuscado": id_ws})
-                registrarMensaje(f"{id_ws} - fuga detectada, estado LEAK")
-                registrarAuditoria(addr[0], id_ws, "FUGA", "El Engine no responde, estado LEAK")
-                
-                if fila is not None and fila[0]=="WATERING":
-                    #avisamos al operador al que le estabamos regando
-                    aviso={"operador": fila[1], "ws": id_ws, "ts": time.time(), "resultado": "AVERIADA",
-                           "motivo": "la estacion ha sufrido una averia durante el riego"}
-                    producer_web.produce(TOPIC_RESPUESTAS, key=fila[1], value=json.dumps(aviso))
-                    producer_web.flush(5)
-                    registrarMensaje(f"{id_ws} - averia durante el riego de {fila[1]}, se le avisa")
-                    
-            elif estado_ws=="AVAILABLE":
-                cursor.execute("UPDATE estaciones set estado='AVAILABLE' where id_estacion=:idbuscado AND estado='LEAK'",{"idbuscado": id_ws})
-                if cursor.rowcount==1:
-                    registrarMensaje(f"{id_ws} - fuga resuelta, estado AVAILABLE")
-                    registrarAuditoria(addr[0], id_ws, "CAMBIO_ESTADO", "Fuga resuelta, LEAK -> AVAILABLE")
-                    
-            conexion.commit()
-            cursor.close()
-            conn.send(f"STATUS#OK#Estado de {id_ws} cambia a {estado_ws}".encode(FORMAT))
-            conexion.close()
-        elif partes[0]=="LATIDO" and len(partes)==2:
-            id_ws=partes[1]
-            ultimo_latido[id_ws]=time.time()
-            
-            conexion=sqlite3.connect(DB_PATH)
-            cursor=conexion.cursor()
-            cursor.execute("SELECT estado FROM estaciones where id_estacion=:idbuscado", {"idbuscado": id_ws})
-            fila=cursor.fetchone()
-            conexion.close()
-            #si la teniamos como desconectada se lo decimos para que vuelva a autenticarse
-            if fila is not None and fila[0]=="DISCONNECTED":
-                conn.send("STATUS#ERROR#DISCONNECTED".encode(FORMAT))
-            else:
-                conn.send("STATUS#OK#Latido recibido".encode(FORMAT))
+        
+        #CIFRADO#ID#mensaje_cifrado
+        #el mensjae es o LATIDO o AVERIA
+        #llegan cifrados con la clave de la WS
+        elif partes[0]=="CIFRADO" and len(partes)==3:
+            atenderCifrado(conn, addr, partes[1], partes[2])
         else:
             print("Error intentando leer el mensaje")
-            conn.send("STATUS#ERROR#Formato: AUT#ID#TOKEN#IP, LATIDO#ID o AVERIA#ID#ESTADO".encode(FORMAT))
+            conn.send("STATUS#ERROR#Formato: AUT#ID#TOKEN#IP o CIFRADO#ID#MENSAJE".encode(FORMAT))
             registrarAuditoria(addr[0], "-", "ERROR", f"Mensaje no valido: {msg}")
             
     print("ADIOS. TE ESPERO EN OTRA OCASION")
@@ -928,6 +997,8 @@ def bajaEstacion(id_ws, ip):
     conexion.commit()
     conexion.close()
     ultimo_latido.pop(id_ws, None)
+    #si se da de baha alguna estacion q estaba en error limpiamos su aviso
+    errores_cifrado.pop(id_ws, None)
     registrarMensaje(f"{id_ws} - dada de baja en WM_Registry")
     registrarAuditoria(ip, id_ws, "BAJA", f"Estacion {id_ws} dada de baja")
     return f"Estacion {id_ws} dada de baja", "200 OK"

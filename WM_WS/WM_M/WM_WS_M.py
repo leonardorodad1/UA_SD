@@ -7,7 +7,7 @@ import json
 import threading
 import urllib.request
 import urllib.error
-
+from cryptography.fernet import Fernet #cifrado simetrico con la clave que nos da la Central
 
 #ARGUMENTOS 
 # Puerto del servidor de sockets que ofrece a WM_WS_E
@@ -28,6 +28,7 @@ CERT_REGISTRY = os.environ.get("REGISTRY_CERT", "certs/registry_cert.pem")
 token = None #credencial que nos da Registry
 caduca = 0 #cuando caduca el token
 clave = None #clave fernet que nos da la Central al autenticarnos
+clave_falsa = None #para la prueba de cambiar la clave solo en la estacion 
 autenticada = False #True mientras tengamos una clave valida
 conn_engine = None
 
@@ -92,6 +93,22 @@ def peticion_registry(metodo, datos):
     except (urllib.error.URLError, OSError, ValueError):
         return None, None
 
+#clave con la que ciframos 
+#la falsa si estamos haciendo la prueba, si no la de la Central
+def clave_en_uso():
+    if clave_falsa is not None:
+        return clave_falsa
+    return clave
+
+#todo lo que mandamos a la Central va cifrado
+#formato CIFRADO#ID#<mensaje cifrado con Fernet>
+#el ID va en claro para que la Central sepa con que clave descifrar
+
+def mensaje_cifrado(texto):
+    #con encrypt devolvemos un texto en base64
+    cifrado = Fernet(clave_en_uso()).encrypt(texto.encode(FORMAT)).decode(FORMAT)
+    return f"CIFRADO#{ID_WS}#{cifrado}"
+
 def guardar_credenciales():
     fichero = open(FICHERO_CREDENCIALES, "w")
     json.dump({"token": token, "caduca": caduca}, fichero)
@@ -144,7 +161,7 @@ def dar_baja():
 
 #AUT#ID#TOKEN#IP por el socket TLS. Si va bien la Central nos da la clave de cifrado
 def autenticar(mostrar=True):
-    global clave, autenticada
+    global clave, autenticada,clave_falsa
     if token is None:
         print("No tienes credenciales: date de alta primero en WM_Registry (opción 1)")
         return False
@@ -155,6 +172,7 @@ def autenticar(mostrar=True):
     partes = respuesta.split("#")
     if len(partes) == 4 and partes[0] == "STATUS" and partes[1] == "OK":
         clave = partes[2]
+        clave_falsa = None #si estabamos con la prueba, volvemos a la clave buena
         autenticada = True
         if mostrar:
             print(f"{partes[3]}. Clave de cifrado recibida")
@@ -171,13 +189,30 @@ def ver_estado():
         print(f"   Registro: token {token[:6]}… válido hasta {time.strftime('%d/%m/%Y %H:%M', time.localtime(caduca))}" + (" (CADUCADO)" if caduca < time.time() else ""))
     print(f"   Autenticada en la Central: {'sí' if autenticada else 'no'}")
     print(f"   Engine: {'conectado' if conn_engine is not None else 'sin conectar'}")
+    
+    if clave_falsa is not None:
+        print("   PRUEBA: usando una clave de cifrado distinta de la de la Central")
 
+#prueba de la guia
+#cambiar la clave en la estacion y volver a ponerla bien
+def simular_clave():
+    global clave_falsa
+    if not autenticada:
+        print("Primero autentícate en la Central (opción 3)")
+        return
+    if clave_falsa is None:
+        clave_falsa = Fernet.generate_key().decode(FORMAT) #una clave valida pero distinta de la de la Central
+        print("Clave cambiada SOLO en la estación. La Central no entenderá nuestros mensajes")
+    else:
+        clave_falsa = None
+        print("Clave restaurada. La comunicación con la Central se recupera")
 ######### hilo de vigilancia #########
 
 def vigilar():
-    global conn_engine
+    global conn_engine, autenticada, clave
     estado_real = "OK"; estado_notificado = "OK"; salud_anterior = None
     central_caida = False
+    no_comprensible = False #para avisar una sola vez de que la Central no nos entiende
     ultimo_envio_latido = 0
     while True:
         #si no hay engine conectado probamos a aceptar uno nuevo
@@ -213,11 +248,23 @@ def vigilar():
 
         if autenticada and time.time()-ultimo_envio_latido >= INTERVALO_LATIDO:
             ultimo_envio_latido = time.time()
-            resp = enviar_a_central(f"LATIDO#{ID_WS}")
+            #ciframos mensaje
+            resp = enviar_a_central(mensaje_cifrado(f"LATIDO#{ID_WS}"))
             if resp is None:
                 if not central_caida:
                     print("\n[MONITOR] Imposible conectar con WM_Central. Reintentando...")
                 central_caida = True
+            elif resp == "STATUS#ERROR#SIN_CLAVE":
+                #la Central no tiene clave para nosotros 
+                #hay que autenticarse otra vez
+                autenticada = False
+                clave = None
+                print(f"\n[MONITOR] La Central no tiene clave de cifrado para {ID_WS}. Estación sin servicio")
+                print("[MONITOR] Autentícate de nuevo para obtener una clave (opción 3)")
+            elif resp == "STATUS#ERROR#NO_COMPRENSIBLE":
+                if not no_comprensible:
+                    print("\n[MONITOR] Mensajes con WM_Central no comprensibles (las claves no coinciden)")
+                no_comprensible = True
             elif resp == "STATUS#ERROR#DISCONNECTED":
                 #la Central se ha reiniciado o nos dio por caidos: nos autenticamos otra vez con el token
                 print("\n[MONITOR] La Central nos tenía como desconectados. Volvemos a autenticarnos")
@@ -226,17 +273,23 @@ def vigilar():
             else:
                 if central_caida:
                     print("\n[MONITOR] Conexión con WM_Central restablecida")
+                if no_comprensible:
+                    print("\n[MONITOR] Mensajes con WM_Central comprensibles de nuevo")
                 central_caida = False
+                no_comprensible = False
 
         # Si hay un cambio de salud pendiente de notificar, lo intentamos
-        if autenticada and not central_caida and estado_real != estado_notificado:
+        #si la central no nos entiende esperamos
+        #mandamos aviso cuando se recupere conex
+        if autenticada and not central_caida and not no_comprensible and estado_real != estado_notificado:   
             if estado_real == "KO":
                 print(f"\n[MONITOR] Avería en {ID_WS}. Avisando a la Central...")
                 msg = f"AVERIA#{ID_WS}#LEAK"
             else:
                 print(f"\n[MONITOR] Avería resuelta en {ID_WS}. Pasando de LEAK -> AVAILABLE")
                 msg = f"AVERIA#{ID_WS}#AVAILABLE"
-            resp = enviar_a_central(msg)
+            #ciframos mensaje
+            resp = enviar_a_central(mensaje_cifrado(msg))
             if resp is None:
                 central_caida = True   # NO tocamos estado_notificado: se reintenta
                 print("[MONITOR] Imposible conectar con WM_Central. Se reintentará el aviso.")
@@ -308,7 +361,8 @@ if  (len(sys.argv) == 6):
         print("2. Darse de baja en WM_Registry")
         print("3. Autenticarse en WM_Central")
         print("4. Ver estado de la estación")
-        print("5. Salir")
+        print("5. Simular cambio de clave en la estación (prueba)")
+        print("6. Salir")
         opcion = input("Opción: ").strip()
         if opcion == "1":
             dar_alta()
@@ -319,6 +373,8 @@ if  (len(sys.argv) == 6):
         elif opcion == "4":
             ver_estado()
         elif opcion == "5":
+            simular_clave()
+        elif opcion == "6":
             salir = True
         elif opcion != "":
             print("Opción no válida")
