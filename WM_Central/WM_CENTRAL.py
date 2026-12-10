@@ -161,6 +161,44 @@ def procesarAveria(conn, addr, id_ws, estado_ws):
     conn.send(f"STATUS#OK#Estado de {id_ws} cambia a {estado_ws}".encode(FORMAT))
     conexion.close()
 
+#funciones cifrado kafka
+#ciframos un mensaje de Kafka para una WS con su clave
+#None si no tiene clave
+def cifrarPara(id_ws, datos):
+    #el diccionario pasará a json
+    clave=leerClave(id_ws)
+    if clave is None:
+        return None
+    #luego lo ciframos con la clave de esa ws
+    return Fernet(clave).encrypt(json.dumps(datos).encode(FORMAT))
+
+#desciframos un mensaje de Kafka que nos manda una WS
+#None si no tiene clave o no lo entendemos
+#lo contrario a crifrarPara()
+def descifrarDe(id_ws, valor):
+    
+    clave=leerClave(id_ws)
+    if clave is None:
+        print(f"[KAFKA] Mensaje de {id_ws}, que no tiene clave de cifrado: se descarta")
+        return None
+    try:
+        texto=Fernet(clave).decrypt(valor).decode(FORMAT)
+    except InvalidToken:
+        avisarNoComprensible(id_ws, "-")
+        return None
+    avisarComprensible(id_ws)
+    return json.loads(texto)
+
+#orden para una WS en wm.ordenes
+#key = su ID asi cada Engine filtra las suyas, 
+#value cifrado con su clave
+def publicarOrden(producer, id_ws, orden):
+    valor=cifrarPara(id_ws, orden)
+    if valor is None:
+        print(f"[KAFKA] {id_ws} no tiene clave de cifrado: no se le envia la orden {orden['orden']}")
+        return
+    producer.produce(TOPIC_ORDENES, key=id_ws, value=valor)
+
 #funciones p1
 def handle_client(conn, addr):
     
@@ -354,7 +392,13 @@ def responderPeticion(producer,peticion,res,motivo):
                #usamos mismo ts para quedarnos luego en el operador el resultado correcto
                "resultado": res,
                "motivo": motivo}
-    producer.produce(TOPIC_RESPUESTAS, key=peticion["operador"], value = json.dumps(respuesta))
+    #si quien pidio el riego es una estacion con un riego manual 
+    #la respuesta va cifrada con su clave
+    #a los FO les respondemos directamente
+    valor=cifrarPara(peticion["operador"], respuesta)
+    if valor is None:
+        valor=json.dumps(respuesta)
+    producer.produce(TOPIC_RESPUESTAS, key=peticion["operador"], value=valor)
 
 def listarEstaciones(producer, peticion):
     conexion=sqlite3.connect(DB_PATH)
@@ -375,6 +419,15 @@ def listarEstaciones(producer, peticion):
 def procesarPeticion(consumer, producer, msg):
     try:
         peticion=json.loads(msg.value().decode(FORMAT))
+        #si es riego manual pedido desde una estacion llega cifrado 
+        # {"ws": "WS-09", "cifrado": "..."}
+        if "cifrado" in peticion:
+            ws_origen=peticion["ws"]
+            peticion=descifrarDe(ws_origen, peticion["cifrado"])
+            if peticion is None or peticion["ws"]!=ws_origen:
+            #asi evitamos que una estacion pida riegos en nombre de otra
+                consumer.commit(message=msg, asynchronous=False)
+                return
         operador = peticion["operador"]
         peticion["ts"]#comprobamos que existe
         if peticion.get("tipo")=="LISTAR":
@@ -419,7 +472,7 @@ def procesarPeticion(consumer, producer, msg):
     if resultado=="AUTORIZADA":
         orden={"ws": ws, "orden": "START", "tiempo": tiempo, "operador": operador,
                "ts": time.time(), "ts_peticion": peticion["ts"]}
-        producer.produce(TOPIC_ORDENES, key=ws, value=json.dumps(orden))
+        publicarOrden(producer, ws, orden)
     #enviamos las respuestas
     pendientes = producer.flush(10)
     if pendientes == 0:
@@ -430,11 +483,19 @@ def procesarPeticion(consumer, producer, msg):
 
 def procesarCaudal(consumer, producer,msg):
     try:
-        dato=json.loads(msg.value().decode(FORMAT))
+        #key=ID de la estacion sin cifrar,
+        #value cifrado con su clave
+        ws_kafka=msg.key().decode(FORMAT)
+        dato=descifrarDe(ws_kafka, msg.value())
+        if dato is None or dato["ws"]!=ws_kafka:
+            consumer.commit(message=msg, asynchronous=False)
+            return
         ws=dato["ws"]
         tipo=dato["tipo"]
         operador=dato["operador"]
         ts=dato["ts_peticion"]
+        #si el mensaje no se entiende de da por leido
+        #asi nos evitamos atascar cola
     except (json.JSONDecodeError, KeyError, TypeError, UnicodeDecodeError, AttributeError):
         print("Mensaje de caudal incorrecto, se descarta")
         consumer.commit(message=msg, asynchronous=False)
@@ -659,7 +720,7 @@ def ejecutarOrdenCentral(accion, ws, tiempo,ip):
             if resultado=="AUTORIZADA":
                 orden={"ws": id_ws, "orden": "START", "tiempo": tiempo, "operador": "CENTRAL",
                        "ts": time.time(), "ts_peticion": peticion["ts"]}
-                producer_web.produce(TOPIC_ORDENES, key=id_ws, value=json.dumps(orden))
+                publicarOrden(producer_web, id_ws, orden)
 
         elif accion=="BLOCK":
             conexion=sqlite3.connect(DB_PATH)
@@ -675,7 +736,7 @@ def ejecutarOrdenCentral(accion, ws, tiempo,ip):
                 registrarAuditoria(ip, "CENTRAL", "BLOQUEO", f"{id_ws} -> OUT_OF_SERVICE")
                 if fila[0]=="WATERING":
                     orden={"ws": id_ws, "orden": "STOP", "ts": time.time()}
-                    producer_web.produce(TOPIC_ORDENES, key=id_ws, value=json.dumps(orden))
+                    publicarOrden(producer_web, id_ws, orden)
             conexion.close()
 
         elif accion=="ACTIVATE":
@@ -700,7 +761,7 @@ def ejecutarOrdenCentral(accion, ws, tiempo,ip):
             conexion.close()
             if fila is not None and fila[0]=="WATERING":
                 orden={"ws": id_ws, "orden": "PARAR_RIEGO", "ts": time.time()}
-                producer_web.produce(TOPIC_ORDENES, key=id_ws, value=json.dumps(orden))
+                publicarOrden(producer_web, id_ws, orden)
                 registrarMensaje(f"CENTRAL - parada del riego de {fila[1]} en {id_ws}")
                 registrarAuditoria(ip, "CENTRAL", "PARADA_RIEGO", f"{id_ws}, riego de {fila[1]}")
             elif ws!="ALL":
@@ -925,7 +986,7 @@ def actualizarClima(id_ws, temperatura, clima, alerta, ip):
             registrarMensaje(f"WM_W - alerta climatica en {id_ws}: {clima}, {temperatura} ºC")
             registrarAuditoria(ip, "WM_W", "ALERTA_CLIMA", f"{id_ws}: {clima}, {temperatura} ºC")
             orden={"ws": id_ws, "orden": "PARADA_CLIMA", "ts": time.time()}
-            producer_web.produce(TOPIC_ORDENES, key=id_ws, value=json.dumps(orden))
+            publicarOrden(producer_web, id_ws, orden)
             if estado=="WATERING":
                 registrarMensaje(f"CENTRAL - {id_ws} termina su riego y despues queda OUT_OF_SERVICE")
         #si esta libre la paramos ya
@@ -939,7 +1000,7 @@ def actualizarClima(id_ws, temperatura, clima, alerta, ip):
         registrarMensaje(f"WM_W - fin de la alerta climatica en {id_ws}")
         registrarAuditoria(ip, "WM_W", "FIN_ALERTA_CLIMA", f"{id_ws}: {clima}, {temperatura} ºC")
         orden={"ws": id_ws, "orden": "REANUDAR_CLIMA", "ts": time.time()}
-        producer_web.produce(TOPIC_ORDENES, key=id_ws, value=json.dumps(orden))
+        publicarOrden(producer_web, id_ws, orden)
         if estado=="OUT_OF_SERVICE":
             cursor.execute("UPDATE estaciones SET estado='AVAILABLE' WHERE id_estacion=:idbuscado", {"idbuscado": id_ws})
             registrarMensaje(f"CENTRAL - {id_ws} restaurada, estado AVAILABLE")

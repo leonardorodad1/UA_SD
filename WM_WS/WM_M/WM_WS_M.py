@@ -31,6 +31,7 @@ clave = None #clave fernet que nos da la Central al autenticarnos
 clave_falsa = None #para la prueba de cambiar la clave solo en la estacion 
 autenticada = False #True mientras tengamos una clave valida
 conn_engine = None
+candado_engine = threading.Lock() #el hilo vigilar y el menu hablan con el Engine, esto hace que no se mezclen los mensajes
 
 def send(objeto_socket,msg):
     message = msg.encode(FORMAT)
@@ -122,6 +123,18 @@ def cargar_credenciales():
         fichero.close()
         token = datos["token"]
         caduca = datos["caduca"]
+        
+#le pasamos al Engine la clave con la que tiene que cifrar si CLAVE# vacia = se queda sin clave
+def enviar_clave_engine():
+    if conn_engine is None:
+        return #si no esta conectado se la mandamos cuando conecte (hilo vigilar)
+    texto = clave_en_uso() if autenticada else None
+    try:
+        with candado_engine:
+            send(conn_engine, f"CLAVE#{texto if texto is not None else ''}")
+    except OSError:
+        pass #si el Engine se ha caido, el hilo vigilar lo detecta
+    
 ######### opciones del menu #########
 
 def dar_alta():
@@ -155,6 +168,7 @@ def dar_baja():
         autenticada = False
         if os.path.exists(FICHERO_CREDENCIALES):
             os.remove(FICHERO_CREDENCIALES)
+        enviar_clave_engine() #el Engine se queda sin clave
         print(f"{datos['mensaje']}. La estación ya no puede prestar servicio")
     else:
         print(f"WM_Registry rechaza la baja ({codigo}): {datos.get('error')}")
@@ -174,8 +188,9 @@ def autenticar(mostrar=True):
         clave = partes[2]
         clave_falsa = None #si estabamos con la prueba, volvemos a la clave buena
         autenticada = True
+        enviar_clave_engine()
         if mostrar:
-            print(f"{partes[3]}. Clave de cifrado recibida")
+            print(f"{partes[3]}. Clave de cifrado recibida y enviada al Engine")
         return True
     autenticada = False #token caducado, incorrecto o WS dada de baja: dejamos de mandar latidos
     print(f"La Central deniega la autenticación: {partes[-1]}")
@@ -202,10 +217,12 @@ def simular_clave():
         return
     if clave_falsa is None:
         clave_falsa = Fernet.generate_key().decode(FORMAT) #una clave valida pero distinta de la de la Central
-        print("Clave cambiada SOLO en la estación. La Central no entenderá nuestros mensajes")
+        print("Clave cambiada SOLO en la estación(WM_M Y WM_E). La Central no entenderá nuestros mensajes")
     else:
         clave_falsa = None
         print("Clave restaurada. La comunicación con la Central se recupera")
+    enviar_clave_engine()#el Engine usa la misma clave que el Monitor
+    
 ######### hilo de vigilancia #########
 
 def vigilar():
@@ -223,6 +240,9 @@ def vigilar():
                 conn_engine = nuevo
                 send(conn_engine, f"ID#{ID_WS}")#volver a enviar la id en caso de que se reconecte
                 print(f"\n[MONITOR] Engine conectado desde {addr_engine}")
+                if autenticada:
+                    enviar_clave_engine()
+                    
             except (OSError, ValueError):
                 conn_engine = None
 
@@ -230,8 +250,9 @@ def vigilar():
             salud = "KO"
         else:
             try:
-                send(conn_engine, "CONEXION")
-                salud = receive(conn_engine)
+                with candado_engine:
+                    send(conn_engine, "CONEXION")
+                    salud = receive(conn_engine)
             except (OSError, ValueError):
                 salud = ""
             if salud == "": #engine ha cerrado conexion: lo descartamos y aceptaremos su vuelta
@@ -258,6 +279,7 @@ def vigilar():
                 #la Central no tiene clave para nosotros 
                 #hay que autenticarse otra vez
                 autenticada = False
+                enviar_clave_engine() #el Engine tambien se queda sin clave
                 clave = None
                 print(f"\n[MONITOR] La Central no tiene clave de cifrado para {ID_WS}. Estación sin servicio")
                 print("[MONITOR] Autentícate de nuevo para obtener una clave (opción 3)")

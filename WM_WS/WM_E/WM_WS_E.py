@@ -8,6 +8,7 @@ import random
 import json
 from confluent_kafka import Consumer, Producer,KafkaError
 import os
+from cryptography.fernet import Fernet, InvalidToken #para cifrado simetrico con la clave de la estacion
 
 #ARGUMENTOS
 # IP y puerto del Broker/Bootstrap-server del gestor de colas.
@@ -23,7 +24,7 @@ valvula="CERRADA" #electrovalvula: "CERRADA" O "ABIERTA"
 regando=False #si hay riego activo se pone a true
 
 pararRiego=threading.Event() #encargado de parar riego
-motivo_parada="PARADAMANUAL" #por que se ha parado el riego: PARADAMANUAL (tecla f) o BLOQUEO (orden STOP de la central)
+motivo_parada="PARADAMANUAL" #por que se ha parado el riego: PARADAMANUAL (tecla f) o BLOQUEO (orden STOP de la central) o central (orden PARARR_RIEGO)
 
 TOPIC_ORDENES="wm.ordenes" #central deja ordenes en este topic
 TOPIC_CAUDAL="wm.caudal"
@@ -37,6 +38,11 @@ FICHERO_RIEGO="riego_en_curso.json" #aqui guardamos el riego que se hace
 #Si se cae, el archivo se guarda.
 #Al volver a arrancar, si encuentra el archivo, sabe que se cortó un riego: manda el FIN con lo regado (motivo AVERIA) y borra el archivo.
 #El FO recibe su FINALIZADO y el panel guarda el último riego.
+
+#globales para cifrado 
+CLAVE=None #clave de cifrado de la estacion. nos la pasa el monitor cuando se autentica en la Central
+no_comprensible=False #para avisar una sola vez de que no entendemos a la Central
+riego_pendiente=None #riego que se corto al caerse el engine: se manda cuando tengamos la clave
 
 def send(objeto_socket,msg):
     message = msg.encode(FORMAT)
@@ -95,12 +101,20 @@ def leerTeclado():
 
 #desde la estacion
 def pedirRiegoManual(tiempo):
+    
     global ts_peticion_manual
+    if CLAVE is None:
+        print("La estacion no tiene clave de cifrado: autentica el monitor en la Central")
+        return
+    
     peticion={"operador": ID_WS, "ws": ID_WS, "tiempo": tiempo, "ts": time.time()}
     ts_peticion_manual=peticion["ts"]
     respuesta_recibida.clear()
+    #la peticion va cifrada con nuestra clave fuera 
+    #solo el ID para que la Central sepa con que clave descifrar
+    envoltorio={"ws": ID_WS, "cifrado": Fernet(CLAVE).encrypt(json.dumps(peticion).encode(FORMAT)).decode(FORMAT)}
     try:
-        producer.produce(TOPIC_PETICIONES, key=ID_WS, value=json.dumps(peticion))
+        producer.produce(TOPIC_PETICIONES, key=ID_WS, value=json.dumps(envoltorio))
     except BufferError:
         print("Imposible enviar la peticion a Kafka, buffer lleno")
         return
@@ -123,8 +137,17 @@ def escucharRespuestas(consumer_resp):
                 if msg.error().code() not in (KafkaError.UNKNOWN_TOPIC_OR_PART, KafkaError._PARTITION_EOF):
                     print(f"{msg.error()}")
                 continue
-            respuesta=json.loads(msg.value().decode(FORMAT))
-            if respuesta["operador"]!=ID_WS or respuesta["ts"]!=ts_peticion_manual:
+            #solo miramos las respuestas para nosotros mientras esperamos una
+            #comprobamos que la key sea nuestra id
+            if msg.key() is None or msg.key().decode(FORMAT)!=ID_WS or ts_peticion_manual is None or CLAVE is None:
+                continue
+            try:
+                respuesta=json.loads(Fernet(CLAVE).decrypt(msg.value()).decode(FORMAT))
+            except InvalidToken:
+                avisarNoComprensible()
+                continue
+            avisarComprensible()
+            if respuesta["ts"]!=ts_peticion_manual:
                 continue
             if respuesta["resultado"] in ("AUTORIZADA", "DENEGADA"):
                 print(f"[CENTRAL] Riego manual {respuesta['resultado']} - {respuesta['motivo']}")
@@ -151,9 +174,13 @@ def medirCaudal():
 #Conexion con la central, envio de la info por kafka
 ############################
 
+#todo lo que le enviemos a central por kafka le llega cifrado y con nuestra clave
 def publicar(dato):
+    if CLAVE is None:
+        print("La estacion no tiene clave de cifrado: no se puede enviar a la Central")
+        return
     try:
-        producer.produce(TOPIC_CAUDAL, key=ID_WS, value=json.dumps(dato))
+        producer.produce(TOPIC_CAUDAL, key=ID_WS, value=Fernet(CLAVE).encrypt(json.dumps(dato).encode(FORMAT)))
         producer.poll(0)
     except BufferError:
         print("Kafka: buffer lleno, no se ha podido enviar")
@@ -170,7 +197,20 @@ def enviarFinRiego(resumen,operador,ts):
     
     publicar({"ws":ID_WS,"tipo":"FIN","motivo":resumen["motivo"],"duracion":resumen["duracion"],"volumen":round(resumen["volumen"],2),"operador":operador,"ts_peticion":ts})
     producer.flush(5) #esperamos a que salga y asi no perdemos el riego 
-    
+
+#si las claves no coinciden avisamos una sola vez
+def avisarNoComprensible():
+    global no_comprensible
+    if not no_comprensible:
+        print("Mensajes con WM_Central no comprensibles (la clave de cifrado no coincide)")
+        no_comprensible=True
+
+def avisarComprensible():
+    global no_comprensible
+    if no_comprensible:
+        print("Mensajes con WM_Central comprensibles de nuevo")
+        no_comprensible=False
+
 ######################
 #Riego
 ######################
@@ -236,6 +276,17 @@ def iniciarRiego(tiempo,operador, ts):
     #lanzamos regar en un hilo propio
     threading.Thread(target=regar,args=(tiempo,operador,ts),daemon=True).start()
 
+#si hay un riego que se corto al caerse el engine 
+#mandamos su FIN en cuanto tenemos la clave
+def enviarRiegoPendiente():
+    global riego_pendiente
+    if riego_pendiente is None or CLAVE is None:
+        return
+    print("Enviando a la Central el estado final del riego interrumpido")
+    enviarFinRiego({"motivo":"AVERIA", "duracion":riego_pendiente["duracion"], "volumen":riego_pendiente["volumen"]}, riego_pendiente["operador"], riego_pendiente["ts"])
+    os.remove(FICHERO_RIEGO)
+    riego_pendiente=None
+
 ######################
 #Kafka
 ######################
@@ -262,7 +313,19 @@ def escucharOrdenes(consumer):
                     print(f"{msg.error()}")
                 continue
  
-            orden=json.loads(msg.value().decode(FORMAT))
+            #key = ID de la estacion en claro
+            #las de otras estaciones ni las intentamos descifrar
+            if msg.key() is None or msg.key().decode(FORMAT)!=ID_WS:
+                continue
+            if CLAVE is None:
+                print("Orden de la Central recibida, pero la estacion no tiene clave de cifrado: se ignora")
+                continue
+            try:
+                orden=json.loads(Fernet(CLAVE).decrypt(msg.value()).decode(FORMAT))
+            except InvalidToken:
+                avisarNoComprensible()
+                continue
+            avisarComprensible()
 
             if orden['ws']!=ID_WS:        
                 continue
@@ -335,14 +398,12 @@ if  (len(sys.argv) == 5):
     producer=Producer({"bootstrap.servers": f"{IP_K}:{PORT_K}"})
     
     # si al arrancar existe el fichero, el engine se cayo a mitad de un riego
+    #se manda cifrado, esperamos a que el monitor nos pase la clave
     if os.path.exists(FICHERO_RIEGO):
         fichero=open(FICHERO_RIEGO)
-        pendiente=json.load(fichero)
+        riego_pendiente=json.load(fichero)
         fichero.close()
-        print(f"Recuperado riego interrumpido de {pendiente['operador']}: {round(pendiente['volumen'],2)} L. Enviando estado final a la Central")
-        #enviamos estado
-        enviarFinRiego({"motivo":"AVERIA", "duracion":pendiente["duracion"], "volumen":pendiente["volumen"]}, pendiente["operador"], pendiente["ts"])
-        os.remove(FICHERO_RIEGO)
+        print(f"Recuperado riego interrumpido de {riego_pendiente['operador']}: {round(riego_pendiente['volumen'],2)} L. Se enviara a la Central al recibir la clave")
         
     consumer=Consumer({
         "bootstrap.servers": f"{IP_K}:{PORT_K}",
@@ -386,6 +447,18 @@ if  (len(sys.argv) == 5):
                 #el monitor se ha caido justo cuando le contestabamos
                 print("El monitor ha cerrado conexión. WS AVERIADA: no se admiten riegos")
                 break
+            
+        #CLAVE#<clave>: el monitor se ha autenticado y nos pasa la clave de cifrado 
+        #si llega CLAVE# vacia = sin clave
+        elif msg.startswith("CLAVE#"):
+            nueva=msg[6:]
+            if nueva=="":
+                CLAVE=None
+                print("La estacion se ha quedado sin clave de cifrado. No se admiten riegos")
+            elif nueva!=CLAVE:
+                CLAVE=nueva
+                print("Clave de cifrado recibida del monitor")
+                enviarRiegoPendiente()
     #si estaba regando, terminamos el riego de forma ordenada para que el FIN llegue a la central y al FO
     if regando:
         motivo_parada="MONITOR"
