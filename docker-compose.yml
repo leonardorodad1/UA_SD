@@ -28,22 +28,69 @@ services:
     build: ./WM_Central
     container_name: central
     command: ["5000", "broker", "29092", "8080"]
+    env_file: secretos.env           
     ports:
       - "5000:5000"
       - "8080:8080"
     volumes:
       - central_data:/data
+      - ./WM_Central/certs/central_key.pem:/app/certs/central_key.pem:ro   
     depends_on:
       - broker
     restart: unless-stopped
 
+  registry:
+    build: ./WM_Registry
+    container_name: registry
+    command: ["6443", "http://central:8080"]   
+    env_file: secretos.env            
+    ports:
+      - "6443:6443"
+    volumes:
+      - ./WM_Registry/certs/registry_key.pem:/app/certs/registry_key.pem:ro
+    depends_on: [central]
+    restart: unless-stopped
+
+  api_central:
+    build: ./WM_API_Central
+    container_name: api_central
+    command: ["8000", "http://central:8080"]
+    ports:
+      - "8000:8000"
+    depends_on: [central]
+    restart: unless-stopped
+
+  front:
+    build: ./WM_Front
+    container_name: front
+    environment:
+      API_CENTRAL: http://localhost:8000  
+    ports:
+      - "3000:3000"
+    depends_on: [api_central]
+    restart: unless-stopped
+
+  wm_w:
+    build: ./WM_W
+    container_name: wm_w
+    command: ["http://api_central:8000"]
+    stdin_open: true
+    tty: true
+    volumes:
+      - ./WM_W/apikey.txt:/app/apikey.txt:ro
+    depends_on: [api_central]
+    restart: on-failure
+
   ws01-monitor:
     build: ./WM_WS/WM_M
     container_name: ws01-monitor
-    command: ["6001", "central", "5000", "WS-01"]
+    command: ["6001", "central", "5000", "WS-01", "https://registry:6443"]
+    env_file: secretos.env            
+    volumes:
+      - credenciales_ws:/data
     stdin_open: true
     tty: true
-    depends_on: [central]
+    depends_on: [central, registry]
     restart: on-failure
 
   ws01-engine:
@@ -65,3 +112,4 @@ services:
 volumes:
   kafka_data:
   central_data:
+  credenciales_ws:

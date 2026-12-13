@@ -36,7 +36,7 @@ if ($Modo -eq "ws") {
     $Servicios = @("ws1-monitor", "ws1-engine")   # uno por imagen; ws2-* reutilizan la misma imagen
 } else {
     $Compose   = "docker-compose.fo.yml"
-    $Servicios = @("fo1")                          # fo2 reutiliza la misma imagen
+    $Servicios = @("fo1", "wm_w")     
 }
 
 function Paso($texto) { Write-Host ""; Write-Host "== $texto ==" -ForegroundColor Cyan }
@@ -75,9 +75,32 @@ docker info *> $null
 Comprobar "Docker no responde. Abre Docker Desktop y espera a que este listo."
 Write-Host "Docker OK"
 
-# ---------- 2. Red hasta Railway ----------
-Paso "2. Red hasta Railway"
-foreach ($destino in @($Kafka, $Central)) {
+# ---------- 2. Secretos ----------
+Paso "2. Secretos"
+if ($Modo -eq "ws") {
+    if (-not (Test-Path "secretos.env" -PathType Leaf)) { Fallo "Falta secretos.env en la carpeta del repo. Copialo (USB o mensaje privado)." }
+    if (-not (Select-String -Path "secretos.env" -Pattern "^REGISTRY_API_KEY=.+" -Quiet)) { Fallo "secretos.env no tiene REGISTRY_API_KEY." }
+    Write-Host "secretos.env OK"
+} else {
+    if (-not (Test-Path "WM_W\apikey.txt" -PathType Leaf)) { Fallo "Falta WM_W\apikey.txt (API key de OpenWeather). Copiala (USB o mensaje privado)." }
+    if ((Get-Content "WM_W\apikey.txt" -Raw).Trim() -eq "") { Fallo "WM_W\apikey.txt esta vacio." }
+    Write-Host "apikey.txt OK"
+}
+
+# ---------- 2b. IP de este PC ----------
+if ($e.IP_EQUIPO) {
+    $env:IP_EQUIPO = $e.IP_EQUIPO   
+} else {
+    $env:IP_EQUIPO = @(Find-NetRoute -RemoteIPAddress "8.8.8.8" | Where-Object { $_.IPAddress } | ForEach-Object { $_.IPAddress })[0]
+}
+Write-Host "IP de este PC: $env:IP_EQUIPO"
+
+# ---------- 3. Red hasta Railway ----------
+Paso "3. Red hasta Railway"
+$url = if ($Modo -eq "ws") { $e.URL_REGISTRY } else { $e.URL_API_CENTRAL }
+if (-not $url -or $url -match "CAMBIAR") { Fallo "Pon en el .env la URL de Railway (URL_REGISTRY / URL_API_CENTRAL)." }
+$uri = [Uri]$url
+foreach ($destino in @($Kafka, $Central, "$($uri.Host):$($uri.Port)")) {
     $partes = $destino.Split(":")
     $ok = Test-NetConnection $partes[0] -Port ([int]$partes[1]) -InformationLevel Quiet -WarningAction SilentlyContinue
     if ($ok) {
@@ -87,8 +110,8 @@ foreach ($destino in @($Kafka, $Central)) {
     }
 }
 
-# ---------- 3. .env ----------
-Paso "3. Fichero .env"
+# ---------- 4. .env ----------
+Paso "4. Fichero .env"
 if (-not (Test-Path ".env")) { Fallo "No existe .env en esta carpeta." }
 Get-Content ".env"
 Write-Host "(revisa que las direcciones y los IDs son los de este PC)"
@@ -145,12 +168,12 @@ if ($Modo -eq "ws" -and $ListaWS.Count -gt 0) {
     Paso "9. Estaciones extra"
     foreach ($id in $ListaWS) {
         $n = $id.ToLower().Replace("-", "")          # WS-03 -> ws03
-        docker compose -f $Compose run -d --no-deps --name "$n-monitor" ws1-monitor 6001 $e.IP_CENTRAL $e.PUERTO_CENTRAL $id | Out-Null
-        # esperamos a que el monitor se autentique antes de lanzar su engine
+        docker compose -f $Compose run -d --no-deps --name "$n-monitor" ws1-monitor 6001 $e.IP_CENTRAL $e.PUERTO_CENTRAL $id $e.URL_REGISTRY | Out-Null
+        # esperamos a que el monitor se autentique (tiene sus credenciales en el volumen) antes de lanzar su engine
         $ok = $false
         for ($i = 0; $i -lt 15; $i++) {
             Start-Sleep -Seconds 1
-            if ((docker logs "$n-monitor" 2>&1 | Out-String) -match "STATUS#OK") { $ok = $true; break }
+            if ((docker logs "$n-monitor" 2>&1 | Out-String) -match "Clave de cifrado recibida") { $ok = $true; break }
         }
         if ($ok) {
             docker compose -f $Compose run -d --no-deps --name "$n-engine" ws1-engine $e.IP_KAFKA $e.PUERTO_KAFKA "$n-monitor" 6001 | Out-Null
@@ -176,8 +199,8 @@ if ($Modo -eq "fo" -and $ListaOP.Count -gt 0) {
 # ---------- 10. Una ventana por modulo ----------
 Paso "10. Abriendo una ventana por modulo"
 Start-Sleep -Seconds 3
-$prefijo = if ($Modo -eq "ws") { "^ws" } else { "^fo" }
-$nombres = docker ps --format "{{.Names}}" --filter "name=$prefijo" | Sort-Object
+$prefijo = if ($Modo -eq "ws") { "^ws" } else { "^(fo|wm_w)" }
+$nombres = docker ps --format "{{.Names}}" | Where-Object { $_ -match $prefijo } | Sort-Object
 foreach ($c in $nombres) {
     # primero lo ultimo que ha escrito (el menu) y luego conectamos el teclado
     Ventana $c "docker logs --tail 15 $c; docker attach $c"

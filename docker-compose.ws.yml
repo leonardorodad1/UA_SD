@@ -5,7 +5,12 @@ services:
     build: ./WM_WS/WM_M
     image: wm_ws_m
     container_name: ws1-monitor
-    command: ["6001", "${IP_CENTRAL}", "${PUERTO_CENTRAL}", "${WS1_ID}"]
+    command: ["6001", "${IP_CENTRAL}", "${PUERTO_CENTRAL}", "${WS1_ID}", "${URL_REGISTRY}"]
+    env_file: secretos.env            
+    environment:
+      IP_EQUIPO: ${IP_EQUIPO}         
+    volumes:
+      - credenciales_ws:/data         
     stdin_open: true
     tty: true
     restart: on-failure
@@ -24,7 +29,12 @@ services:
     build: ./WM_WS/WM_M
     image: wm_ws_m
     container_name: ws2-monitor
-    command: ["6001", "${IP_CENTRAL}", "${PUERTO_CENTRAL}", "${WS2_ID}"]
+    command: ["6001", "${IP_CENTRAL}", "${PUERTO_CENTRAL}", "${WS2_ID}", "${URL_REGISTRY}"]
+    env_file: secretos.env
+    environment:
+      IP_EQUIPO: ${IP_EQUIPO}
+    volumes:
+      - credenciales_ws:/data         
     stdin_open: true
     tty: true
     restart: on-failure
@@ -38,3 +48,6 @@ services:
     tty: true
     depends_on: [ws2-monitor]
     restart: on-failure
+
+volumes:
+  credenciales_ws:

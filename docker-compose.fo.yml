@@ -6,6 +6,8 @@ services:
     image: wm_fo
     container_name: fo1
     command: ["${IP_KAFKA}", "${PUERTO_KAFKA}", "${OP1_ID}"]
+    environment:
+      IP_EQUIPO: ${IP_EQUIPO}         
     stdin_open: true
     tty: true
     volumes:
@@ -16,7 +18,20 @@ services:
     image: wm_fo
     container_name: fo2
     command: ["${IP_KAFKA}", "${PUERTO_KAFKA}", "${OP2_ID}"]
+    environment:
+      IP_EQUIPO: ${IP_EQUIPO}
     stdin_open: true
     tty: true
     volumes:
       - ./WM_FO/servicios:/app/servicios
+
+  wm_w:
+    build: ./WM_W
+    image: wm_w
+    container_name: wm_w
+    command: ["${URL_API_CENTRAL}"]
+    stdin_open: true
+    tty: true
+    volumes:
+      - ./WM_W/apikey.txt:/app/apikey.txt:ro   
+    restart: on-failure
