@@ -1145,6 +1145,14 @@ if len(sys.argv)==4 or len(sys.argv)==5:
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1) #reinicia central sin esperar a que el sistema libere el puerto
     server.bind(ADDR) #asociamos el socket a la direccion y puerto del servidor
 
+    #en Railway la clave privada no puede ir en GitHub ni en la imagen: llega en la variable CENTRAL_KEY_PEM
+    #la escribimos en un fichero temporal (fuera del volumen de datos), la cargamos y lo borramos
+    clave_pem=os.environ.get("CENTRAL_KEY_PEM", "")
+    if clave_pem!="":
+        KEY_CENTRAL="/tmp/central_key.pem"
+        fichero=open(KEY_CENTRAL, "w")
+        fichero.write(clave_pem.replace("\\n", "\n")) #por si al pegarla en Railway los saltos de linea quedan como \n
+        fichero.close()
     #contexto TLS del servidor
     #certificado publico + clave privada de la Central
     contexto_tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -1153,6 +1161,9 @@ if len(sys.argv)==4 or len(sys.argv)==5:
     except (OSError, ssl.SSLError) as e:
         print(f"No puedo cargar el certificado de la Central ({CERT_CENTRAL}, {KEY_CENTRAL}): {e}")
         sys.exit(1)
+    if clave_pem!="":
+        os.remove(KEY_CENTRAL) #ya esta cargada en memoria: no la dejamos en el disco
+    
     if CENTRAL_API_KEY=="":
         print("AVISO: no hay CENTRAL_API_KEY. WM_Registry no podra dar de alta estaciones")
 
