@@ -69,7 +69,7 @@ def leerClave(id_ws):
 def avisarNoComprensible(id_ws, ip):
     if id_ws not in errores_cifrado:
         errores_cifrado[id_ws]=time.time()
-        registrarMensaje(f"{id_ws} - mensajes no comprensibles: la clave de cifrado no coincide")
+        registrarMensaje(f"{id_ws} - Imposible conectar con {id_ws}. Mensajes no comprensibles (la clave de cifrado no coincide)")
         registrarAuditoria(ip, id_ws, "ERROR_CIFRADO", "Mensaje no comprensible, las claves no coinciden")
 
 #volvemos a entender a la WS
@@ -647,7 +647,7 @@ def registrarMensaje(texto):
 def leerEstaciones():
     conexion=sqlite3.connect(DB_PATH)
     cursor=conexion.cursor()
-    cursor.execute("SELECT id_estacion, ubicacion, estado, caudal, volumen, operador, ultimo_fin, ultimo_operador, ultimo_volumen, ultimo_motivo, temperatura, clima, alerta_clima FROM estaciones")
+    cursor.execute("SELECT id_estacion, ubicacion, estado, caudal, volumen, operador, ultimo_fin, ultimo_operador, ultimo_volumen, ultimo_motivo, temperatura, clima, alerta_clima, token, token_caduca, clave FROM estaciones")
     filas=cursor.fetchall()
     conexion.close()
 
@@ -667,6 +667,11 @@ def leerEstaciones():
             "temperatura": fila[10],
             "clima": fila[11],
             "alerta_clima": fila[12]==1, #convertimos a booleano para el JSON
+            "registrada": fila[13] is not None, #tiene token del Registry
+            "token": (fila[13][:6]+"…") if fila[13] else None, #solo el principio, asi el token completo es secreto
+            "token_caduca": fila[14],
+            "con_clave": fila[15] is not None, #autenticada y con clave de cifrado
+            "mensajes_ok": fila[0] not in errores_cifrado, #False si no entendemos sus mensajes
         })
     return estaciones
 #juntamos los datos que necesita el panel en un JSON

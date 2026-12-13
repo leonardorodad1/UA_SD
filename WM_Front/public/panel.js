@@ -30,6 +30,17 @@ function textoClima(ws) {
   }
   return texto;
 }
+//texto de la columa token
+//registro en WM_Registry, 
+//solo el principio token,
+//caducidad y si tiene clave de cifrado
+function textoToken(ws) {
+  if (!ws.registrada) { return "<span class='vacio'>Not registered</span>"; }
+  var caducado = ws.token_caduca < ahora_central;
+  var texto = "<span class='numero'>" + ws.token + "</span> <small class='vacio'>" + (caducado ? "expired" : "until " + horaRiego(ws.token_caduca)) + "</small>";
+  if (!ws.con_clave) { texto += " <span class='aviso-seguridad'>No key</span>"; }
+  return texto;
+}
 
 function progresoRiego(ws) {
   if (ws.estado != "WATERING" || ws.riego == null) { return null; }
@@ -208,9 +219,11 @@ function pintarTabla(estaciones) {
       + "<td class='id'><span class='idb'>" + ws.id + "</span></td>"
       + "<td>" + ws.ubicacion + "</td>"
       + "<td><span class='etiqueta " + ws.estado + "'>" + TEXTO_ESTADO[ws.estado] + "</span>"
-      + "<td>" + textoClima(ws) + "</td>" //añado columna Weather
+      + (ws.mensajes_ok === false ? " <span class='aviso-seguridad'>Unreadable messages</span>" : "")
       + (progresoRiego(ws) ? "<span class='progreso-tabla numero'><span class='barra'><i style='width:" + Math.round(progresoRiego(ws).lleva * 100 / progresoRiego(ws).total) + "%'></i></span>" + progresoRiego(ws).lleva + " / " + progresoRiego(ws).total + " s</span>" : "")
       + "</td>"
+      + "<td>" + textoClima(ws) + "</td>" //columna Weather
+      + "<td>" + textoToken(ws) + "</td>" //columna Token
       + "<td class='derecha numero'>" + ws.caudal.toFixed(1) + "</td>"
       + "<td class='derecha numero'>" + ws.volumen.toFixed(2) + "</td>"
       + "<td>" + (regando ? ws.operador : "<span class='vacio'>—</span>") + "</td>"
@@ -218,8 +231,8 @@ function pintarTabla(estaciones) {
       + "<td class='mas' onclick=\"abrirMenu(event, '" + ws.id + "')\" title='Orders for this station'>⋯</td>"
       + "</tr>";
   }
-  if (estaciones.length == 0) { html = "<tr><td colspan='10' class='aviso'>No stations registered yet.</td></tr>"; }
-  else if (visibles == 0) { html = "<tr><td colspan='10' class='aviso'>No stations match this filter.</td></tr>"; }
+  if (estaciones.length == 0) { html = "<tr><td colspan='11' class='aviso'>No stations registered yet.</td></tr>"; }
+  else if (visibles == 0) { html = "<tr><td colspan='11' class='aviso'>No stations match this filter.</td></tr>"; }
   document.getElementById("tabla").innerHTML = html;
   document.getElementById("num_estaciones").textContent = estaciones.length;
   document.getElementById("marcar_todas").checked = visibles > 0 && marcadas_visibles == visibles;
@@ -249,7 +262,9 @@ function pintarDetalle(estaciones) {
         + "<p class='titulo'>" + ws.id + "</p>"
         + "<p class='lugar'>" + ws.ubicacion + "</p>"
         + "<div class='fila-dato'><span>Weather</span><b>" + textoClima(ws) + "</b></div>"
+        + "<div class='fila-dato'><span>Token</span><b>" + textoToken(ws) + "</b></div>"
         + "<span class='etiqueta " + ws.estado + "'>" + TEXTO_ESTADO[ws.estado] + "</span>"
+        + (ws.mensajes_ok === false ? " <span class='aviso-seguridad'>Unreadable messages</span>" : "")
         + "<div class='medidor'>"
         + "<div class='anillo" + (sin_dato ? " girando" : "") + "'><svg viewBox='0 0 104 104'><circle class='fondo' cx='52' cy='52' r='44' />"
         + "<circle class='relleno' cx='52' cy='52' r='44' stroke-dasharray='" + LONGITUD_ANILLO + "' stroke-dashoffset='" + desplazamiento + "' /></svg>"
@@ -357,7 +372,7 @@ function pasaFiltro(texto) {
   if (filtro == "fugas")      { return texto.indexOf("fuga") >= 0 || texto.indexOf("LEAK") >= 0; }
   if (filtro == "clima")      { return texto.indexOf("WM_W -") >= 0 || texto.indexOf("alerta climatica") >= 0; }
   if (filtro == "central")    { return texto.indexOf("CENTRAL -") >= 0; }
-  if (filtro == "conexion")   { return texto.indexOf("autenticada") >= 0 || texto.indexOf("registrada") >= 0 || texto.indexOf("DISCONNECTED") >= 0 || texto.indexOf("Kafka") >= 0; }
+  if (filtro == "conexion")   { return texto.indexOf("autenticada") >= 0 || texto.indexOf("registrada") >= 0 || texto.indexOf("DISCONNECTED") >= 0 || texto.indexOf("Kafka") >= 0 || texto.indexOf("comprensibles") >= 0; }
   return true;
 }
 

@@ -1362,3 +1362,17 @@ td.mas:hover {
   background: #ffedd5;
   white-space: nowrap;
 }
+
+/* avisos de seguridad 
+estacion sin clave o mensajes que no se pueden descifrar */
+.aviso-seguridad {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #b02a2a;
+  background: #fbe0de;
+  white-space: nowrap;
+}
