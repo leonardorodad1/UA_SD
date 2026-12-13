@@ -16,6 +16,7 @@ var ahora_central = 0;
 var ultimas_estaciones = [];
 var ultimos_mensajes = [];
 var filtro = "todos";
+var caida = ""; //que modulo no responde ahora opciones: "", "API_Central" o "WM_Central"
 var LONGITUD_ANILLO = 2 * Math.PI * 44;
 
 //texto de la columna Weather
@@ -58,46 +59,76 @@ function horaRiego(ts) {
   return dia == hoy ? hora : dia + " " + hora;
 }
 
+//no podemos hablar con API_Central o con WM_Central
+//lo mostramos con un banner rojo y dejamos los ultimos datos en gris
+function mostrarCaida(modulo) {
+  caida = modulo;
+  document.getElementById("banner").className = "banner";
+  document.getElementById("texto_banner").textContent = "Imposible conectar con " + modulo;
+  document.getElementById("detalle_banner").textContent = "The data shown is the last one received.";
+  document.getElementById("contenido").className = "panel vista stale";
+  document.getElementById("vivo").className = "vivo caida";
+  document.getElementById("estado_central").textContent = "Imposible conectar con " + modulo;
+  document.getElementById("vivo_kafka").className = "vivo caida";
+  document.getElementById("estado_kafka").textContent = "Kafka unknown";
+}
+
+//vuelve a responder 
+//mostramos mensaje de restauracion en verde
+function quitarCaida() {
+  if (caida == "") { return; } //no habia ninguna caida
+  document.getElementById("banner").className = "banner restaurada";
+  document.getElementById("texto_banner").textContent = "Conexion con " + caida + " restablecida";
+  document.getElementById("detalle_banner").textContent = "The data is live again.";
+  caida = "";
+  //solo 5 segundos
+  setTimeout(function () { if (caida == "") { document.getElementById("banner").className = "banner escondida"; } }, 5000);
+}
+
 function actualizar() {
   fetch(API + "/api/estado")
-    .then(function (respuesta) { return respuesta.json(); })
+    .then(function (respuesta) {
+      if (respuesta.status == 503) { throw new Error("WM_Central"); } //API_Central responde, pero la Central no
+      return respuesta.json();
+    })
     .then(function (datos) {
-      ahora_central = datos.ahora;
-      ultimas_estaciones = datos.estaciones;
-      ultimos_mensajes = datos.mensajes;
-      quitarMarcasFantasma(datos.estaciones);
-      pintarResumen(datos.estaciones);
-      pintarMapa(datos.estaciones);
-      pintarTabla(datos.estaciones);
-      pintarDetalle(datos.estaciones);
-      rellenarDesplegable(datos.estaciones);
-      actualizarBotones();
-      pintarMensajes(datos.mensajes);
-      ponerTitulo(datos.estaciones);
-      pintarUltimoEvento(datos.mensajes);
-      document.getElementById("banner").className = "banner escondida";
-      document.getElementById("contenido").className = "panel vista";
-      document.getElementById("vivo").className = "vivo";
-      document.getElementById("estado_central").textContent = "WM_Central online";
-      document.getElementById("hora").textContent = datos.hora;
-      document.getElementById("kafka").textContent = "Kafka broker " + datos.kafka;
+      quitarCaida(); //si veniamos de una caida, avisamos de que se ha restablecido
+      try {
+        ahora_central = datos.ahora;
+        ultimas_estaciones = datos.estaciones;
+        ultimos_mensajes = datos.mensajes;
+        quitarMarcasFantasma(datos.estaciones);
+        pintarResumen(datos.estaciones);
+        pintarMapa(datos.estaciones);
+        pintarTabla(datos.estaciones);
+        pintarDetalle(datos.estaciones);
+        rellenarDesplegable(datos.estaciones);
+        actualizarBotones();
+        pintarMensajes(datos.mensajes);
+        ponerTitulo(datos.estaciones);
+        pintarUltimoEvento(datos.mensajes);
+        document.getElementById("contenido").className = "panel vista";
+        document.getElementById("vivo").className = "vivo";
+        document.getElementById("estado_central").textContent = "WM_Central online";
+        document.getElementById("hora").textContent = datos.hora;
+        document.getElementById("kafka").textContent = "Kafka broker " + datos.kafka;
 
-      if (datos.kafka_ok) {
-        document.getElementById("vivo_kafka").className = "vivo";
-        document.getElementById("estado_kafka").textContent = "Kafka connected";
-      } else {
-        document.getElementById("vivo_kafka").className = "vivo caida";
-        document.getElementById("estado_kafka").textContent = "Kafka unreachable";
+        if (datos.kafka_ok) {
+          document.getElementById("vivo_kafka").className = "vivo";
+          document.getElementById("estado_kafka").textContent = "Kafka connected";
+        } else {
+          document.getElementById("vivo_kafka").className = "vivo caida";
+          document.getElementById("estado_kafka").textContent = "Kafka unreachable";
+        }
+      } catch (error) {
+        //un fallo al pintar es un error del JavaScript del panel, no una caida
+        //lo vemos en la consola (F12)
+        console.error("Error al pintar el panel:", error);
       }
     })
-    .catch(function () {
-
-      document.getElementById("banner").className = "banner";
-      document.getElementById("contenido").className = "panel vista stale";
-      document.getElementById("vivo").className = "vivo caida";
-      document.getElementById("estado_central").textContent = "Imposible conectar con WM_Central";
-      document.getElementById("vivo_kafka").className = "vivo caida";
-      document.getElementById("estado_kafka").textContent = "Kafka unknown";
+    .catch(function (error) {
+      if (error.message == "WM_Central") { mostrarCaida("WM_Central"); }
+      else { mostrarCaida("API_Central"); } //ni siquiera responde API_Central
     });
 }
 
@@ -514,14 +545,18 @@ function mandarOrden(orden, objetivos) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ accion: orden, ws: objetivos[n], tiempo: tiempo })
     })
-      .then(function (respuesta) { return respuesta.text(); })
+      .then(function (respuesta) {
+        if (respuesta.status == 503) { return "The order was not sent: WM_Central is not responding"; } 
+        //API_Central responde, la Central no
+        return respuesta.text();
+      })
       .then(function (texto) {
         respuestas.push(texto);
 
-        if (texto.indexOf("Kafka no disponible") >= 0 || texto.indexOf("no valid") >= 0) { fallo = true; }
+        if (texto.indexOf("Kafka no disponible") >= 0 || texto.indexOf("no valid") >= 0 || texto.indexOf("not sent") >= 0) { fallo = true; }
         siguiente(n + 1);
       })
-      .catch(function () { respuesta_orden.textContent = "The order was not sent: WM_Central is not responding"; respuesta_orden.className = "fallo"; });
+      .catch(function () { respuesta_orden.textContent = "The order was not sent: API_Central is not responding"; respuesta_orden.className = "fallo"; });
   }
   siguiente(0);
 }
