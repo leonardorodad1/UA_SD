@@ -1386,3 +1386,15 @@ estacion sin clave o mensajes que no se pueden descifrar */
 .conf-aceptar.REVOKE {
   background: #b02a2a;
 }
+
+/* para el mensaje de restauracion
+de la conexion ha vuelto */
+.banner.restaurada {
+  background: #e6f6ec;
+  color: #1d6b3c;
+  border-color: #b9e3c8;
+}
+
+.banner.restaurada small {
+  color: #2e7d4f;
+}
