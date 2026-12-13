@@ -21,22 +21,23 @@ def mostrarError(clave, texto):
     if errores.get(clave)!=texto:
         errores[clave]=texto
         print(f"\n[WM_W] {texto}")
-    #avisamos a central
-    try:
-        requests.post(f"{URL_API}/api/mensajes", json={"texto": texto}, timeout=ESPERA)
-    except requests.RequestException:
-        pass #si la Central no responde ya lo mostramos aqui con el error "api"
+        if clave!="api":
+            #avisamos a la central
+            try:
+                requests.post(f"{URL_API}/api/mensajes", json={"texto": texto}, timeout=ESPERA)
+            except requests.RequestException:
+                pass #si la Central no responde ya lo mostramos aqui con el error "api"
 
 #si habia un error y ya no lo hay, avisamos de que se ha restaurado
 def quitarError(clave, texto):
     if clave in errores:
         del errores[clave]
         print(f"\n[WM_W] {texto}")
-    if clave!="api":
-        try:
-            requests.post(f"{URL_API}/api/mensajes", json={"texto": texto}, timeout=ESPERA)
-        except requests.RequestException:
-            pass #si la Central no responde ya lo mostramos aqui con el error "api"
+        if clave!="api":
+            try:
+                requests.post(f"{URL_API}/api/mensajes", json={"texto": texto}, timeout=ESPERA)
+            except requests.RequestException:
+                pass
         
 #Con un menu podrá
 #Introducir/modificar las ciudades de las WS
