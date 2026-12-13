@@ -321,7 +321,8 @@ function limpiarSeleccion() {
   actualizarBotones();
 }
 
-function sirveOrden(orden, estado) {
+function sirveOrden(orden, estado,con_clave) {
+  if (orden == "REVOKE") { return con_clave && estado != "WATERING"; } //solo si tiene claves y no esta regando
   if (orden == "START") { return estado == "AVAILABLE"; }
   if (orden == "BLOCK") { return estado != "DISCONNECTED" && estado != "OUT_OF_SERVICE"; }
   if (orden == "STOP") { return estado == "WATERING"; }
@@ -338,17 +339,18 @@ function idsMarcados() {
 
 function actualizarBotones() {
   var ids = idsMarcados();
-  var puede = { "START": false, "BLOCK": false, "ACTIVATE": false, "STOP": false };
+  var puede = { "START": false, "BLOCK": false, "ACTIVATE": false, "STOP": false, "REVOKE": false };
   for (var i = 0; i < ultimas_estaciones.length; i++) {
     var ws = ultimas_estaciones[i];
     if (!marcadas[ws.id]) { continue; }
-    for (var orden in puede) { if (sirveOrden(orden, ws.estado)) { puede[orden] = true; } }
+    for (var orden in puede) { if (sirveOrden(orden, ws.estado, ws.con_clave)) { puede[orden] = true; } }
   }
   document.getElementById("cuenta_lote").textContent = ids.length + (ids.length == 1 ? " station selected" : " stations selected");
   document.getElementById("boton_START").disabled = !puede.START;
   document.getElementById("boton_BLOCK").disabled = !puede.BLOCK;
   document.getElementById("boton_ACTIVATE").disabled = !puede.ACTIVATE;
   document.getElementById("boton_STOP").disabled = !puede.STOP;
+  document.getElementById("boton_REVOKE").disabled = !puede.REVOKE;
   document.getElementById("boton_limpiar").disabled = ids.length == 0;
 }
 
@@ -419,14 +421,15 @@ function seleccionar(id) {
 function abrirMenu(evento, id) {
   evento.stopPropagation();
   var estado = "";
-  for (var i = 0; i < ultimas_estaciones.length; i++) { if (ultimas_estaciones[i].id == id) { estado = ultimas_estaciones[i].estado; } }
+  var con_clave = false;
+  for (var i = 0; i < ultimas_estaciones.length; i++) { if (ultimas_estaciones[i].id == id) { estado = ultimas_estaciones[i].estado; con_clave = ultimas_estaciones[i].con_clave; } }
   var menu = document.getElementById("menu_fila");
   menu.innerHTML =
       "<button " + (sirveOrden("START", estado) ? "" : "disabled") + " onclick=\"ordenFila('START','" + id + "')\">Start watering</button>"
     + "<button class='peligro' " + (sirveOrden("BLOCK", estado) ? "" : "disabled") + " onclick=\"ordenFila('BLOCK','" + id + "')\">Put out of service</button>"
-    + "<button " + (sirveOrden("ACTIVATE", estado) ? "" : "disabled") + " onclick=\"ordenFila('ACTIVATE','" + id + "')\">Activate</button>"     
     + "<button " + (sirveOrden("ACTIVATE", estado) ? "" : "disabled") + " onclick=\"ordenFila('ACTIVATE','" + id + "')\">Activate</button>"
-    + "<button " + (sirveOrden("STOP", estado) ? "" : "disabled") + " onclick=\"ordenFila('STOP','" + id + "')\">Stop watering</button>";
+    + "<button " + (sirveOrden("STOP", estado) ? "" : "disabled") + " onclick=\"ordenFila('STOP','" + id + "')\">Stop watering</button>"
+    + "<button class='peligro' " + (sirveOrden("REVOKE", estado, con_clave) ? "" : "disabled") + " onclick=\"ordenFila('REVOKE','" + id + "')\">Reset keys</button>";
   menu.style.left = Math.min(evento.pageX, window.innerWidth - 220) + "px";
   menu.style.top = (evento.pageY + 6) + "px";
   menu.className = "menu-fila";
@@ -441,7 +444,8 @@ var TEXTO_ORDEN = {
   "START":    { verbo: "Start watering", boton: "Start watering" },
   "BLOCK":    { verbo: "Put out of service", boton: "Put out of service" },
   "ACTIVATE": { verbo: "Activate", boton: "Activate" },
-  "STOP":     { verbo: "Stop watering", boton: "Stop watering" }
+  "STOP":     { verbo: "Stop watering", boton: "Stop watering" },
+  "REVOKE":   { verbo: "Reset keys", boton: "Reset keys" }
 };
 
 function textoConfirmacion(orden, todas, n) {
@@ -449,6 +453,7 @@ function textoConfirmacion(orden, todas, n) {
   if (orden == "START") { return quien + " will open " + (todas ? "its valve" : "their valves") + " for " + arreglarTiempo() + " s."; }
   if (orden == "BLOCK") { return "Any watering in progress will stop and no station will accept new requests until you activate it again."; }
   if (orden == "STOP") { return "Every selected station that is watering will close its valve. They stay available for new requests."; }
+  if (orden == "REVOKE") { return "Their encryption keys will be deleted and they will stay out of service until each Monitor authenticates again (option 3). Stations that are watering are skipped."; }
   return "Every selected station that is out of service will become available again.";
 }
 
@@ -461,7 +466,7 @@ function enviarOrden(orden) {
   if (todas) { objetivos = ["ALL"]; }
   else {
     for (var i = 0; i < ultimas_estaciones.length; i++) {
-      if (marcadas[ultimas_estaciones[i].id] && sirveOrden(orden, ultimas_estaciones[i].estado)) { objetivos.push(ultimas_estaciones[i].id); }
+      if (marcadas[ultimas_estaciones[i].id] && sirveOrden(orden, ultimas_estaciones[i].estado, ultimas_estaciones[i].con_clave)) { objetivos.push(ultimas_estaciones[i].id); }
     }
   }
   if (objetivos.length == 0) { return; }

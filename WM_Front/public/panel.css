@@ -1376,3 +1376,13 @@ estacion sin clave o mensajes que no se pueden descifrar */
   background: #fbe0de;
   white-space: nowrap;
 }
+
+/* estilo de boton para restaurar claves*/
+.bar-lote .revocar {
+  background: #fff;
+  border-color: #b02a2a;
+  color: #b02a2a;
+}
+.conf-aceptar.REVOKE {
+  background: #b02a2a;
+}

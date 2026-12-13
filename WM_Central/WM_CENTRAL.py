@@ -207,6 +207,33 @@ def publicarOrden(producer, id_ws, orden):
         return
     producer.produce(TOPIC_ORDENES, key=id_ws, value=valor)
 
+#funcion para restaurar claves
+def revocarClave(id_ws, ip):
+    conexion=sqlite3.connect(DB_PATH)
+    cursor=conexion.cursor()
+    cursor.execute("SELECT estado, clave FROM estaciones WHERE id_estacion=:idbuscado", {"idbuscado": id_ws})
+    fila=cursor.fetchone()
+    if fila is None:
+        conexion.close()
+        return f"La estacion {id_ws} no existe", "404 Not Found"
+    if fila[1] is None:
+        conexion.close()
+        return f"{id_ws} no tiene claves que revocar", "400 Bad Request"
+    if fila[0]=="WATERING":
+        #si borramos la clave a mitad de riego no entenderiamos su FIN
+        #y el operario no sabria como acabo
+        conexion.close()
+        return f"{id_ws} esta regando: para el riego antes de revocar sus claves", "400 Bad Request"
+    cursor.execute("UPDATE estaciones SET clave=NULL, estado='OUT_OF_SERVICE' WHERE id_estacion=:idbuscado", {"idbuscado": id_ws})
+    conexion.commit()
+    conexion.close()
+    ultimo_latido.pop(id_ws, None) #sin clave no puede mandar latidos asi que dejamos de vigilarla para que siga OUT_OF_SERVICE y no pase a DISCONNECTED
+    errores_cifrado.pop(id_ws, None) #si tenia el aviso de mensajes no comprensibles, ya no tiene sentido
+    registrarMensaje(f"CENTRAL - claves de {id_ws} revocadas. {id_ws} no disponible, WS fuera de servicio hasta que se autentique de nuevo")
+    registrarAuditoria(ip, "CENTRAL", "REVOCACION", f"Claves de {id_ws} revocadas -> OUT_OF_SERVICE")
+    return f"Claves de {id_ws} revocadas", "200 OK"
+
+
 #funciones p1
 def handle_client(conn, addr):
     
@@ -246,7 +273,7 @@ def autenticar(conn, addr, id_ws, token, ip_ws):
     ip=ip_ws if ip_ws!="" else addr[0] #la IP que nos manda la WS (en Railway seria el proxy)
     conexion=sqlite3.connect(DB_PATH)
     cursor=conexion.cursor()
-    cursor.execute("SELECT ubicacion, token, token_caduca, clave FROM estaciones WHERE id_estacion=:idbuscado", {"idbuscado": id_ws})
+    cursor.execute("SELECT ubicacion, token, token_caduca, clave, estado FROM estaciones WHERE id_estacion=:idbuscado", {"idbuscado": id_ws})
     fila=cursor.fetchone()
     if fila is None or fila[1] is None:
         #no existe, o es de antes del Registry (no tiene token)
@@ -266,10 +293,16 @@ def autenticar(conn, addr, id_ws, token, ip_ws):
             #primera autenticacion generamos una clave unica para esta WS
             clave=Fernet.generate_key().decode(FORMAT)
             cursor.execute("UPDATE estaciones SET clave=:clave WHERE id_estacion=:idbuscado", {"clave": clave, "idbuscado": id_ws})
-        cursor.execute("UPDATE estaciones SET estado='AVAILABLE' WHERE id_estacion=:idbuscado AND estado!='OUT_OF_SERVICE'", {"idbuscado": id_ws})
+        recupera=nueva and fila[4]=="OUT_OF_SERVICE" #estaba fuera de servicio porque le revocamos las claves
+        if recupera:
+            #con sus claves nuevas recupera el servicio
+            cursor.execute("UPDATE estaciones SET estado='AVAILABLE' WHERE id_estacion=:idbuscado", {"idbuscado": id_ws})
+        else:
+            #si estaba oos signfica que se la habiamos quitado antes
+            cursor.execute("UPDATE estaciones SET estado='AVAILABLE' WHERE id_estacion=:idbuscado AND estado!='OUT_OF_SERVICE'", {"idbuscado": id_ws})
         conexion.commit()
         ultimo_latido[id_ws]=time.time()
-        registrarMensaje(f"{id_ws} - autenticada en {ubicacion}" + (", clave de cifrado nueva" if nueva else ""))
+        registrarMensaje(f"{id_ws} - autenticada en {ubicacion}" + (", clave de cifrado nueva" if nueva else "") + (", recupera el servicio (AVAILABLE)" if recupera else ""))
         registrarAuditoria(ip, id_ws, "AUT_OK", f"Autenticada en {ubicacion}" + (", clave nueva" if nueva else ""))
         respuesta=f"STATUS#OK#{clave}#Autenticada en {ubicacion}"
     conexion.close()
@@ -779,6 +812,12 @@ def ejecutarOrdenCentral(accion, ws, tiempo,ip):
                 registrarAuditoria(ip, "CENTRAL", "PARADA_RIEGO", f"{id_ws}, riego de {fila[1]}")
             elif ws!="ALL":
                 registrarMensaje(f"CENTRAL - {id_ws} no esta regando, no hay riego que parar")
+            #revocar las claves desde el panel (boton Reset keys)
+        elif accion=="REVOKE":
+            texto, codigo=revocarClave(id_ws, ip)
+            if codigo!="200 OK" and ws!="ALL":
+                registrarMensaje(f"CENTRAL - {texto}") #con ALL no avisamos de cada estacion que no se puede revocar
+    
     if producer_web.flush(5)!=0:
         return "Kafka no disponible: la orden no ha llegado a las estaciones"
     return f"Orden {accion} ejecutada para {ws}"
@@ -851,7 +890,7 @@ def atenderNavegador(conn, addr):
             accion=orden.get("accion", "")
             ws=orden.get("ws", "")
             tiempo=str(orden.get("tiempo", ""))
-            if accion not in ("START", "BLOCK", "ACTIVATE", "STOP") or ws=="":
+            if accion not in ("START", "BLOCK", "ACTIVATE", "STOP", "REVOKE") or ws=="":
                 responderHTTP(conn, "text/plain", "Orden no valida", "400 Bad Request")
             elif accion=="START" and not (tiempo.isdigit() and int(tiempo)>0):
                 responderHTTP(conn, "text/plain", "Tiempo de riego no valido", "400 Bad Request")
@@ -897,6 +936,13 @@ def atenderNavegador(conn, addr):
                 datos=json.loads(cuerpo) #{"ubicacion": "Elche", "token": "...", "caduca": 1796...}
                 texto, codigo=altaEstacion(id_ws, datos.get("ubicacion", ""), datos.get("token", ""), datos.get("caduca", 0), ip)
                 responderHTTP(conn, "text/plain", texto, codigo)
+        
+        #revocar las claves de una WS con DELETE /api/estaciones/WS-xx/clave
+        #va antes que la baja porque las dos rutas empiezan por /api/estaciones/
+        elif metodo=="DELETE" and ruta.startswith("/api/estaciones/") and ruta.endswith("/clave"):
+            id_ws=ruta.split("/")[3] #"/api/estaciones/WS-xx/clave" -> ["", "api", "estaciones", "WS-xx", "clave"]
+            texto, codigo=revocarClave(id_ws, ip)
+            responderHTTP(conn, "text/plain", texto, codigo)
         #Registry-> baja de una WS
         elif metodo=="DELETE" and ruta.startswith("/api/estaciones/"):
             #solo con la clave interna
