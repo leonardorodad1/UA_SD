@@ -11,6 +11,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 #seguridad
 import secrets
+import hashlib #hash SHA-256 del token
+#asi en la BD no se guarda el token en claro
 #autenticacion segura
 import ssl
 from cryptography.fernet import Fernet, InvalidToken #generar claves unicas para cada ws y cifrar/descifrar con ellas
@@ -110,6 +112,12 @@ def atenderCifrado(conn, addr, id_ws, cifrado):
     else:
         conn.send("STATUS#ERROR#Mensaje no valido".encode(FORMAT))
         registrarAuditoria(addr[0], id_ws, "ERROR", f"Mensaje no valido: {texto}")
+
+#el token no se guarda en claro en la BD
+#guardamos su hash SHA-256
+#es unidireccional, asi que aunque alguien lea la BD no puede sacar el token
+def hashToken(token):
+    return hashlib.sha256(token.encode(FORMAT)).hexdigest()
 
 #Ahora proceso los latidos y averias de forma cifrada
 
@@ -244,7 +252,7 @@ def autenticar(conn, addr, id_ws, token, ip_ws):
         #no existe, o es de antes del Registry (no tiene token)
         respuesta="STATUS#ERROR#Estacion no registrada en WM_Registry"
         registrarAuditoria(ip, id_ws, "AUT_KO", "Estacion no registrada")
-    elif not secrets.compare_digest(fila[1], token):
+    elif not secrets.compare_digest(fila[1], hashToken(token)):
         respuesta="STATUS#ERROR#Token incorrecto"
         registrarAuditoria(ip, id_ws, "AUT_KO", "Token incorrecto")
     elif fila[2] is None or fila[2] < time.time():
@@ -1032,13 +1040,13 @@ def altaEstacion(id_ws, ubicacion, token, caduca, ip):
     cursor.execute("SELECT id_estacion FROM estaciones WHERE id_estacion=:idbuscado", {"idbuscado": id_ws})
     if cursor.fetchone() is None:
         cursor.execute("INSERT INTO estaciones (id_estacion, ubicacion, estado, operador, token, token_caduca) VALUES (:id, :ubicacion, 'DISCONNECTED', '-', :token, :caduca)",
-                       {"id": id_ws, "ubicacion": ubicacion, "token": token, "caduca": caduca})
+                        {"id": id_ws, "ubicacion": ubicacion, "token": hashToken(token), "caduca": caduca})
         texto=f"Estacion {id_ws} registrada en {ubicacion}"
         accion="REGISTRO_OK"
     else:
         #si existe, el alta renueva el token 
         cursor.execute("UPDATE estaciones SET ubicacion=:ubicacion, token=:token, token_caduca=:caduca WHERE id_estacion=:id",
-                       {"id": id_ws, "ubicacion": ubicacion, "token": token, "caduca": caduca})
+                        {"id": id_ws, "ubicacion": ubicacion, "token": hashToken(token), "caduca": caduca})
         texto=f"Estacion {id_ws} ya registrada: token renovado"
         accion="RENOVACION_TOKEN"
     conexion.commit()
