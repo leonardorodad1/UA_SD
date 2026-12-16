@@ -237,7 +237,7 @@ def revocarClave(id_ws, ip):
 #funciones p1
 def handle_client(conn, addr):
     
-    print(f"[NUEVA CONEXION] {addr} connected.")
+    #print(f"[NUEVA CONEXION] {addr} connected.")
 
     msg_length = conn.recv(HEADER).decode(FORMAT)#leo los datos recibidos del cliente y los decodifico a texto
     
@@ -264,7 +264,7 @@ def handle_client(conn, addr):
             conn.send("STATUS#ERROR#Formato: AUT#ID#TOKEN#IP o CIFRADO#ID#MENSAJE".encode(FORMAT))
             registrarAuditoria(addr[0], "-", "ERROR", f"Mensaje no valido: {msg}")
             
-    print("ADIOS. TE ESPERO EN OTRA OCASION")
+    #print("ADIOS. TE ESPERO EN OTRA OCASION")
     conn.close()
 
 #Comprobamos que la WS esta registrada, que el token es el suyo y que no ha caducado
@@ -330,7 +330,7 @@ def start():
     server.listen()
     print(f"[LISTENING] Servidor (TLS) a la escucha en {SERVER}:{PORT}")
     CONEX_ACTIVAS = threading.active_count()-1
-    print(CONEX_ACTIVAS)
+    #print(CONEX_ACTIVAS)
     
     while True:
         conn, addr = server.accept() # aceptamos la conexion de un cliente y devuelve un socket para comunicarse con el y la direccion del cliente
@@ -967,7 +967,7 @@ def servidorWeb(puerto):
     servidor_web.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     servidor_web.bind(("0.0.0.0", puerto))
     servidor_web.listen()
-    print(f"[WEB] Panel disponible en el puerto {puerto}")
+    print(f"[API INTERNA] Interfaz de datos de la Central en el puerto {puerto} (API_Central y WM_Registry, red privada)")
     while True:
         conn, addr=servidor_web.accept()
         #hacemos que entregue addr tambien al hilo
