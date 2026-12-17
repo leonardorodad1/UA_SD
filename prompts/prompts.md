@@ -89,3 +89,39 @@ me puedes dar la guia de desplieuge que hicimos el otro dia para poder meterlo a
 
 27.
 "Como hago para conectar la interfaz a railway, necesito conectarla cuanto antes que no tengo tiempo y voy muy justo, dime paso a paso como hacerlo desde railway"
+
+28.
+"Vamos a empezar la practica 2, me puedes guiar paso a paso explicando los conceptos como hicimos en la practica anterior? ten en cuenta el master actual de github. Hazme un resumen de la practica, se que hacemos cosas de seguridad y un panel con node pero no se nada mas. Dime como empiezo y hazme una tabla de los cambios parte por parte para ver como quedara la estructura final, hazme una tabla de fases para ir programando yo y cuando me quede atascado en algo te digo la fase y me revisas la rama para que sepas como voy. Sobre los sockets seguros no se nada, solo se que tengo que hacer un wrap antes y ya. Todo lo que haga tiene que cumplir el dibujo del pdf"
+
+29.
+"si hago el monitor con menu, como voy a hacer que el socket monitor-engine comunique el estado todo el rato? no seria comodo que mientras intento usar una opcion del menu me salga "Engine responde: OK", revisa como lo pide la practica. Yo habia pensado en hacer otro hilo para que cada hilo tenga una tarea, un compañero me ha dicho que lo puedo hacer con topic pero no se cual es mejor, me peudes explciar las diferencias que hay entre una y otra en este contexto"
+
+30.
+"necesito que me expliques el sistema de cifrado simetrico, el profesor ha dicho que es importante que le justifiquemso bien esta decision, que el año pasado todos usaron fernet pero no saben porque. Necesito que me hagas una tabla comparativa de los modelso que aparecen en el pfd de seguridad que te paso y me expliques las diferencias, el por que los descartarias con sus pros y contras. Ten en cuenta el contexto del proyecto para ayudarme a entender los conceptos porque no tengo ni idea de cifrados ni certificados"
+
+31.
+"quiero un resumen de las decisiones de arquitectura que tengo que tomar, con las opciones que ha y sus alternativas. Tengo que cumplir con todo lo de la practica y los bloques de la guia (despliegue, escalabilidad, funcionamiento base, seguridad, resiliencia y general). Las decisiones las tengo que tomar yo y entender el porque de cada una. Usa solo lo de los enunciados y ejemplos que te he pasado, que me dijiste fernet cuando ni aparece en la diapositiva de teoria y hoy le he dicho al profesor que si salia. Todo lo que hemos ido haciendo te lo he ido explicando y lo has ido metiendo al handoff.md para asi no perder contexto del proyecto. Hazme una tabla de decisiones pendientes por tomar y sus opciones con las alternativas, leugo yo te diré las que elijo y disctimos el porque usarla o no"
+
+32.
+"necesito que me vuelvas a explicar el sistema de cifrado porque le he dicho a mi profesor que hemos empezado la parte de cifrado con fernet y no le ha gustado mi justificación, tambien me ha dicho que fernet no aparece en lso pdfs de teoria, y que si lo uso en el dia de la revision voy a tener que justificarlo bien, vuelve a hacerme una tabla comparativa usando SOLO los sistemas que aparecen en el pdf, no uses nada que no aparezca en el contenido de la asignatura"
+
+33.
+"sabiendo estos pros y contras me recomiendas cambiar todo el cifrado de mi proyecto??, por que la justificacion de usar fernet es ahorrarnos la implmentacion de nonce por sus funciones ya implmentadas de la libreria Fernet pero mi profesor me dijo que esto no nos deberia hacer falta, pero de todas formas me estas diciendo que con aes-gcm voy a tener que implementas un os.random para controlar yo el nonce, explicate mejor. Los cifrados que se descartan en teoria pasamos de ellos, vamos a centrarnos en fernet y aes 265gcm y asi decido si cambio el cifrado o no"
+
+34.
+"y si dejamos fernet, cual seria la justificacion de usarlo y no usar otros? explicamelo como si fuera la defensa, porque realmente los 2 sirven y fernet es mas comodo. Si me lo justificas bien nos quedamos con fernet y si no cambiamos a aes 256 gcm. explicame lo que hacia gcm en profundidad?"
+
+35.
+"como puedo separar api_central de central? si separamos api_central no entiendo que va a hacer central, ser la encargada de la base de datos y confirmar autenticaciones? si la base de datos se queda en wm_central.py, como transporta api_central la informacion de un get o un put? segun el core system los unicos que se relacionan a la base de datos son wm_central y wm_registry, y api_central se encarga de las apps externas y del front con api rest no?. Es que yo habia implementado api-centra dentro de wm_central.py asi que cuando he leido que se tiene que apagar independientemente sin perjudicar al resto de servicios he entendido que api_central va fuera de central y luego tiene una conexion con central, realmente es sacar las funcionalidades y arreglar conexiones de ruta y todo perfecto no?"
+
+36.
+"por que me recomiendas hacer el WM_Registry en node.js???, no entiendo porque quieres que cambie mi codigo, la unica recomendacion de node es el front, para que quieres que cambie mi codigo?, va a dar algun problema en el futuro? o voy a necesitar node en algun momento para el tema de seguridad??"
+
+37.
+"una duda, me acabas de decir que estamos en la fase 8 para completar docker y despliegue, pero docker es la parte de victoria no? por que me estas diciendo que lo haga yo? estoy viendo la 8.1 y no me entero de nada. Por que no podemos dejar 0.0.0.0 si es lo que teniamos antes y funcionaba? y lo del socket doble no se por que me lo recomiendas, explicame que hace cada cosa del 8.1, por que por lo que estoy viendo es por comprobaciones de iPV4 e IPV6 pero eso no sale de nada nuevo de todo lo que habiamos hecho antes, por lo que no sería necesario ahcer estos cambios, explicame por que crees que es necesario hacerlos"
+
+38.
+"revisa el main actual y la informacion del chat p2 con los handoff y la memoria que te he ido haciendo para hacerme el readme y el despliegue, manteniendo la estructura que tenian, añademe la parte nueva del cloud, el menu de ws_w y ws_registry, el nuevo menu de monitor, el tema de como se realcionan entre si(con https, tls, con cifrado fernet en kafka), explica las opciones del nuevo script, explica el flujo de autenticacion de opcion 1 y opcion 3 del menu, explcia el tema de que los secretos.env se hará atraves de drive o usb por tema de seguridad (explicame tb las claves que estan en variables de entorno). Haz un punto tambbien de parametros de cada modulo y asi se ve que hemos parametrizado todo y que no hay nada fijo, que funciona todo por argumentos y variables de entorno. Explcia el despliegue con las opciones -Modo ws y -Modo fo con todas sus opciones del scritp, no cambies la estructura, añade los nuevos ficheros que intervienen en el despliegue, . Si crees que me falta algo mas por añadir en algun punto o crear un punto mas me dices y vemos donde lo añadimos "
+
+
+
