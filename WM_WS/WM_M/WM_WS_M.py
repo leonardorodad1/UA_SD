@@ -78,7 +78,8 @@ def enviar_a_central(msg):
 def peticion_registry(metodo, datos):
     cuerpo = json.dumps(datos).encode(FORMAT) if datos is not None else None
     peticion = urllib.request.Request(f"{URL_REGISTRY}/estaciones/{ID_WS}", data=cuerpo, method=metodo,
-                                      headers={"X-Api-Key": REGISTRY_API_KEY, "Content-Type": "application/json"})
+                                                                            headers={"X-Api-Key": REGISTRY_API_KEY, "Content-Type": "application/json",
+                                               "X-Real-IP": IP_EQUIPO}) #nuestra IP real para la auditoria
     try:
         respuesta = urllib.request.urlopen(peticion, context=contexto_registry, timeout=ESPERA_REGISTRY)
         resultado = (respuesta.status, json.loads(respuesta.read().decode(FORMAT)))

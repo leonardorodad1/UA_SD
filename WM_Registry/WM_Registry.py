@@ -65,7 +65,7 @@ def responderHTTP(conn, codigo, datos):
 
 
 #Resuelve la peticion de alta de WS
-def alta(conn, id_ws, cuerpo):
+def alta(conn, id_ws, cuerpo,ip):
     #leemos ubicacion del cuerpo json
     datos=json.loads(cuerpo)
     ubicacion=str(datos.get("ubicacion", "")).strip()
@@ -78,7 +78,7 @@ def alta(conn, id_ws, cuerpo):
     
     try:
         #hacemos que lo guarde la central
-        respuesta=requests.put(f"{URL_API}/api/estaciones/{id_ws}", headers={"X-Api-Key": CENTRAL_API_KEY},
+        respuesta=requests.put(f"{URL_API}/api/estaciones/{id_ws}", headers={"X-Api-Key": CENTRAL_API_KEY, "X-Real-IP": ip},
                                json={"ubicacion": ubicacion, "token": token, "caduca": caduca}, timeout=ESPERA)
         #dependiendo de lo que responda la central 
         #registramos la WS o devolvemos error al cliente
@@ -96,10 +96,10 @@ def alta(conn, id_ws, cuerpo):
 #le pide a la central ->DELETE /estaciones/<id>: baja
 #funcion que se encarga de borrar la estacion, 
 #asi borramos tb el token
-def baja(conn, id_ws):
+def baja(conn, id_ws,ip):
     try:
         #le pedimos a la central que borre la estacion
-        respuesta=requests.delete(f"{URL_API}/api/estaciones/{id_ws}", headers={"X-Api-Key": CENTRAL_API_KEY}, timeout=ESPERA)
+        respuesta=requests.delete(f"{URL_API}/api/estaciones/{id_ws}", headers={"X-Api-Key": CENTRAL_API_KEY, "X-Real-IP": ip}, timeout=ESPERA)
     except requests.RequestException:
         #si central no responde -> 503
         responderHTTP(conn, "503 Service Unavailable", {"error": "WM_Central no disponible, intentalo mas tarde"})
@@ -139,7 +139,10 @@ def atenderCliente(conn, addr):
             return
         metodo, ruta, cabeceras, cuerpo = peticion
         partes=ruta.strip("/").split("/") #"/estaciones/WS-01" pasa a ["estaciones", "WS-01"]
-        print(f"[REGISTRY] {metodo} {ruta} desde {addr[0]}")
+        #IP real del cliente
+        #el Monitor la manda en X-Real-IP (en Railway addr[0] es la del proxy)
+        ip=cabeceras.get("x-real-ip", addr[0])
+        print(f"[REGISTRY] {metodo} {ruta} desde {ip}")
         #cualquier aplicacion externa tiene que autenticarse con la clave de API
         
         #si la clave falta o no coincide error
@@ -149,9 +152,9 @@ def atenderCliente(conn, addr):
             responderHTTP(conn, "404 Not Found", {"error": "Ruta no encontrada. Usa /estaciones/<ID>"})
         #si es valida la clave de API, atendemos la peticion segun el metodo
         elif metodo=="PUT":
-            alta(conn, partes[1], cuerpo)
+            alta(conn, partes[1], cuerpo,ip)
         elif metodo=="DELETE":
-            baja(conn, partes[1])
+            baja(conn, partes[1], ip)
         elif metodo=="GET":
             consulta(conn, partes[1])
         #cualquier otro metodo error
